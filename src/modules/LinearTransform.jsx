@@ -1,5 +1,6 @@
 import { useState, Fragment } from 'react'
 import { Mafs, Coordinates, Line, Vector, Polygon } from 'mafs'
+import Formula from '../components/Formula'
 import 'mafs/core.css'
 import 'mafs/font.css'
 
@@ -63,7 +64,13 @@ function calcularAutovectores(a, b, c, d) {
 
   if (disc < EPS) {
     // Autovalor doble y matriz no diagonal: una sola dirección
-    return { tipo: 'repetido', traza, det, disc, lista: [{ lambda: l1, v: vectorPara(l1) }] }
+    return {
+      tipo: 'repetido',
+      traza,
+      det,
+      disc,
+      lista: [{ lambda: l1, v: vectorPara(l1) }],
+    }
   }
 
   return {
@@ -210,40 +217,51 @@ export default function LinearTransform() {
         </div>
       ))}
 
-      <p>
-        Matriz: [[{a.toFixed(1)}, {b.toFixed(1)}], [{c.toFixed(1)}, {d.toFixed(1)}]]
-      </p>
-      <p>Determinante: {det.toFixed(2)}</p>
+      <Formula
+        block
+        tex={`A = \\begin{pmatrix} ${fmt(a)} & ${fmt(b)} \\\\ ${fmt(c)} & ${fmt(d)} \\end{pmatrix}`}
+      />
+      <Formula
+        block
+        tex={`\\det A = (${fmt(a)})(${fmt(d)}) - (${fmt(b)})(${fmt(c)}) = ${fmt(det)}`}
+      />
 
       <h3>Autovalores y autovectores</h3>
-      <p>
-        Polinomio característico: λ² − ({fmt(aut.traza)})λ + ({fmt(aut.det)}) = 0
-      </p>
+      <p>Polinomio característico:</p>
+      <Formula
+        block
+        tex={`\\lambda^2 - (${fmt(aut.traza)})\\lambda + (${fmt(aut.det)}) = 0`}
+      />
 
       {aut.tipo === 'complejos' && (
         <p>
-          Los autovalores son complejos: {fmt(aut.traza / 2)} ± {fmt(Math.sqrt(-aut.disc) / 2)}i.
-          No hay autovectores reales: ninguna dirección queda fija (pasa, por ejemplo, con
-          las rotaciones).
+          Los autovalores son complejos: {fmt(aut.traza / 2)} ±{' '}
+          {fmt(Math.sqrt(-aut.disc) / 2)}i. No hay autovectores reales: ninguna
+          dirección queda fija (pasa, por ejemplo, con las rotaciones).
         </p>
       )}
 
       {aut.tipo === 'escalar' && (
         <p>
-          La matriz es un múltiplo de la identidad: λ = {fmt(a)} y todas las direcciones
-          son autovectores.
+          La matriz es un múltiplo de la identidad: λ = {fmt(a)} y todas las
+          direcciones son autovectores.
         </p>
       )}
 
       {aut.tipo === 'repetido' && (
-        <p>Autovalor doble: hay una sola dirección de autovectores (no es diagonalizable).</p>
+        <p>
+          Autovalor doble: hay una sola dirección de autovectores (no es
+          diagonalizable).
+        </p>
       )}
 
       {aut.lista.map((e, i) => {
         const u = normalizar(e.v)
         return (
           <p key={i} style={{ color: COLORES_AUTOVECTORES[i] }}>
-            λ = {fmt(e.lambda)} → autovector ≈ ({fmt(u[0])}, {fmt(u[1])})
+            <Formula
+              tex={`\\lambda = ${fmt(e.lambda)} \\;\\Rightarrow\\; v \\approx (${fmt(u[0])},\\, ${fmt(u[1])})`}
+            />
           </p>
         )
       })}
