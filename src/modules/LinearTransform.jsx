@@ -113,6 +113,7 @@ export default function LinearTransform() {
     { nombre: 'Rotación 90°', m: [0, -1, 1, 0] },
     { nombre: 'Simétrica', m: [2, 1, 1, 2] },
     { nombre: 'Det = 0', m: [1, 2, 2, 4] },
+    { nombre: 'Reflexión', m: [1, 0, 0, -1] },
   ]
 
   const controles = [
