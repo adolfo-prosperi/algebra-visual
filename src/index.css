@@ -47,3 +47,12 @@ main {
 .presets button:hover {
   background: rgba(128, 128, 128, 0.3);
 }
+.matriz3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px 16px;
+}
+
+.matriz3 .control label {
+  width: 70px;
+}
