@@ -28,3 +28,22 @@ main {
 .control input {
   flex: 1;
 }
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.presets button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid #666;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.presets button:hover {
+  background: rgba(128, 128, 128, 0.3);
+}
