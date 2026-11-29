@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import * as THREE from 'three'
 import { Canvas } from '@react-three/fiber'
-import { OrbitControls, Line } from '@react-three/drei'
+import { OrbitControls, Line, Grid, Html } from '@react-three/drei'
 import Formula from '../components/Formula'
 
 // Evita mostrar "-0.00"
@@ -37,6 +37,24 @@ const TRIANGULOS = [
 ]
 
 const COLORES_BASE = ['#ef4444', '#22c55e', '#3b82f6']
+
+// Números que se muestran sobre cada eje
+const MARCAS = [-4, -3, -2, -1, 1, 2, 3, 4]
+
+// Los tres ejes: su color, cómo se arma un punto sobre él y cuánto
+// se corre el número para que no quede tapado por la línea
+const EJES = [
+  { nombre: 'x', color: '#ef4444', punto: (n) => [n, 0, 0], desvio: [0, -0.25, 0] },
+  { nombre: 'y', color: '#22c55e', punto: (n) => [0, n, 0], desvio: [0.3, 0, 0] },
+  { nombre: 'z', color: '#3b82f6', punto: (n) => [0, 0, n], desvio: [0, -0.25, 0] },
+]
+
+const ESTILO_MARCA = {
+  fontSize: 12,
+  fontFamily: 'monospace',
+  userSelect: 'none',
+  pointerEvents: 'none',
+}
 
 // Aplica la matriz 3x3 (guardada como lista de 9 números, fila por fila) a un punto
 const aplicar = (m, [x, y, z]) => [
@@ -104,7 +122,7 @@ export default function Transform3D() {
       </div>
 
       <div style={{ height: 400 }}>
-        <Canvas camera={{ position: [3.5, 3, 4.5] }}>
+        <Canvas camera={{ position: [5, 4, 6] }}>
           <ambientLight intensity={0.8} />
           <directionalLight position={[5, 5, 5]} />
 
@@ -143,8 +161,44 @@ export default function Transform3D() {
             </group>
           ))}
 
-          {/* Ejes originales: rojo = x, verde = y, azul = z */}
-          <axesHelper args={[3]} />
+          {/* Grilla en el piso (plano x-z), una celda por unidad */}
+          <Grid
+            args={[10, 10]}
+            cellSize={1}
+            cellThickness={0.8}
+            cellColor="#4b5563"
+            sectionSize={5}
+            sectionThickness={1.2}
+            sectionColor="#9ca3af"
+            fadeDistance={30}
+            side={THREE.DoubleSide}
+            infiniteGrid
+          />
+
+          {/* Ejes originales con sus números: rojo = x, verde = y, azul = z */}
+          {EJES.map((eje) => (
+            <group key={eje.nombre}>
+              <Line
+                points={[eje.punto(-4), eje.punto(4)]}
+                color={eje.color}
+                lineWidth={1.5}
+              />
+              {MARCAS.map((n) => (
+                <Html
+                  key={n}
+                  center
+                  position={eje.punto(n).map((v, k) => v + eje.desvio[k])}
+                >
+                  <span style={{ ...ESTILO_MARCA, color: eje.color }}>{n}</span>
+                </Html>
+              ))}
+              <Html center position={eje.punto(4.7)}>
+                <span style={{ ...ESTILO_MARCA, color: eje.color, fontWeight: 'bold' }}>
+                  {eje.nombre}
+                </span>
+              </Html>
+            </group>
+          ))}
 
           <OrbitControls />
         </Canvas>
