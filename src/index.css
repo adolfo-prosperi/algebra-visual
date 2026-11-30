@@ -1,58 +1,63 @@
 :root {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
   color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
 }
 
-main {
-  max-width: 600px;
-  margin: 0 auto;
-  padding: 24px 16px;
+h1, h2, h3 {
+  letter-spacing: -0.015em;
 }
 
-.control {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 8px;
+button {
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  padding: 7px 13px;
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  background-color: rgba(148, 163, 184, 0.1);
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
 }
 
-.control label {
-  width: 80px;
-  font-family: monospace;
+button:hover {
+  background-color: rgba(148, 163, 184, 0.2);
+  border-color: rgba(148, 163, 184, 0.65);
 }
 
-.control input {
-  flex: 1;
+button:active {
+  transform: scale(0.98);
 }
+
 .presets {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 12px 0;
+  margin-bottom: 14px;
 }
 
-.presets button {
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid #666;
-  background: transparent;
-  color: inherit;
+.control {
+  display: flex;
+  flex-direction: column;
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: #38bdf8;
   cursor: pointer;
-}
-
-.presets button:hover {
-  background: rgba(128, 128, 128, 0.3);
-}
-.matriz3 {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px 16px;
-}
-
-.matriz3 .control label {
-  width: 70px;
 }
