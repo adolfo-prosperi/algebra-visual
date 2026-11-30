@@ -15,6 +15,41 @@ const normalizar = ([x, y]) => {
   return [x / norma, y / norma]
 }
 
+// Zona que tiene que cubrir la grilla deformada (más grande que lo que se ve)
+const MITAD = 12
+const MAX_LINEAS = 80
+
+// Decide qué líneas de la grilla original hay que transformar para que la
+// grilla deformada cubra TODA la pantalla, sin bordes.
+// Idea: la inversa de la matriz lleva la zona visible de vuelta a la grilla
+// original, y ahí se ve entre qué valores de k hacen falta las líneas x = k e y = k.
+// Devuelve null si el determinante es 0 (no hay inversa).
+function rangosGrilla(a, b, c, d) {
+  const det = a * d - b * c
+  if (Math.abs(det) < 1e-6) return null
+
+  const esquinas = [
+    [-MITAD, -MITAD],
+    [MITAD, -MITAD],
+    [-MITAD, MITAD],
+    [MITAD, MITAD],
+  ]
+  // Inversa de [[a, b], [c, d]] es (1/det) · [[d, -b], [-c, a]]
+  const antes = esquinas.map(([x, y]) => [
+    (d * x - b * y) / det,
+    (-c * x + a * y) / det,
+  ])
+
+  const rango = (k) => {
+    const valores = antes.map((punto) => punto[k])
+    const desde = Math.max(-MAX_LINEAS, Math.floor(Math.min(...valores)))
+    const hasta = Math.min(MAX_LINEAS, Math.ceil(Math.max(...valores)))
+    return Array.from({ length: hasta - desde + 1 }, (_, i) => desde + i)
+  }
+
+  return { verticales: rango(0), horizontales: rango(1) }
+}
+
 // Calcula autovalores y autovectores de [[a, b], [c, d]]
 function calcularAutovectores(a, b, c, d) {
   const traza = a + d
@@ -96,8 +131,18 @@ export default function LinearTransform() {
 
   const transformar = ([x, y]) => [a * x + b * y, c * x + d * y]
 
-  const N = 10
-  const rango = Array.from({ length: 2 * N + 1 }, (_, i) => i - N)
+  // Qué líneas de la grilla original se transforman (null si det = 0)
+  const grilla = rangosGrilla(a, b, c, d)
+
+  // Si det = 0, todo el plano cae sobre una recta: la que marca una columna no nula
+  const columna1 = [a, c]
+  const columna2 = [b, d]
+  const direccionImagen =
+    Math.hypot(...columna1) > 1e-9
+      ? columna1
+      : Math.hypot(...columna2) > 1e-9
+        ? columna2
+        : null
 
   const poner = (na, nb, nc, nd) => {
     setA(na)
@@ -143,29 +188,41 @@ export default function LinearTransform() {
         {/* Ejes y grilla original, fija */}
         <Coordinates.Cartesian />
 
-        {/* Grilla transformada: verticales (x = k) */}
-        {rango.map((k) => (
-          <Line.Segment
-            key={`v${k}`}
-            point1={transformar([k, -N])}
-            point2={transformar([k, N])}
-            color="#4f9cf9"
-            opacity={0.9}
-            weight={2}
-          />
-        ))}
+        {/* Grilla transformada: imagen de las rectas x = k (rectas infinitas) */}
+        {grilla &&
+          grilla.verticales.map((k) => (
+            <Line.ThroughPoints
+              key={`v${k}`}
+              point1={[a * k, c * k]}
+              point2={[a * k + b, c * k + d]}
+              color="#4f9cf9"
+              opacity={0.9}
+              weight={2}
+            />
+          ))}
 
-        {/* Grilla transformada: horizontales (y = k) */}
-        {rango.map((k) => (
-          <Line.Segment
-            key={`h${k}`}
-            point1={transformar([-N, k])}
-            point2={transformar([N, k])}
+        {/* Grilla transformada: imagen de las rectas y = k (rectas infinitas) */}
+        {grilla &&
+          grilla.horizontales.map((k) => (
+            <Line.ThroughPoints
+              key={`h${k}`}
+              point1={[b * k, d * k]}
+              point2={[b * k + a, d * k + c]}
+              color="#4f9cf9"
+              opacity={0.9}
+              weight={2}
+            />
+          ))}
+
+        {/* Con det = 0 todo el plano se aplasta sobre una recta */}
+        {!grilla && direccionImagen && (
+          <Line.ThroughPoints
+            point1={[0, 0]}
+            point2={direccionImagen}
             color="#4f9cf9"
-            opacity={0.9}
-            weight={2}
+            weight={3}
           />
-        ))}
+        )}
 
         {/* Imagen del cuadrado unitario */}
         <Polygon
