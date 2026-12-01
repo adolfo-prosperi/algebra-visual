@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import { useState, useEffect } from 'react'
 
 const memoriaEstados = new Map()
@@ -115,36 +116,29 @@ export function useMatrizEditable(clave, valoresIniciales) {
 
   const editarSlider = (i, campo, num) => {
     if (!Number.isFinite(num)) return
-    let nuevoValorMatriz = m[i]
 
-    setSliders((prev) => {
-      const copia = [...prev]
-      const s = { ...copia[i], custom: true }
+    const s = { ...sliders[i], custom: true }
 
-      if (campo === 'min') {
-        s.min = num
-        if (s.max <= s.min) s.max = s.min + s.step
-      } else if (campo === 'max') {
-        s.max = num
-        if (s.min >= s.max) s.min = s.max - s.step
-      } else if (campo === 'step' && num > 0) {
-        s.step = num
-      }
+    if (campo === 'min') {
+      s.min = num
+      if (s.max <= s.min) s.max = s.min + s.step
+    } else if (campo === 'max') {
+      s.max = num
+      if (s.min >= s.max) s.min = s.max - s.step
+    } else if (campo === 'step' && num > 0) {
+      s.step = num
+    }
 
-      if (nuevoValorMatriz < s.min) nuevoValorMatriz = s.min
-      if (nuevoValorMatriz > s.max) nuevoValorMatriz = s.max
+    setSliders((prev) => prev.map((x, k) => (k === i ? s : x)))
 
-      copia[i] = s
-      return copia
-    })
-
-    if (nuevoValorMatriz !== m[i]) {
+    const ajustado = Math.min(s.max, Math.max(s.min, m[i]))
+    if (ajustado !== m[i]) {
       const nueva = [...m]
-      nueva[i] = nuevoValorMatriz
+      nueva[i] = ajustado
       setM(nueva)
 
       const nuevosTextos = [...textos]
-      nuevosTextos[i] = String(nuevoValorMatriz)
+      nuevosTextos[i] = String(ajustado)
       setTextos(nuevosTextos)
     }
   }
@@ -315,7 +309,7 @@ export default function EditorSliders({
         </div>
       )}
 
-      <div className={columnas === 3 ? 'matriz3' : undefined}>
+      <div className={columnas > 1 ? `matriz${columnas}` : undefined}>
         {valores.map((valor, i) => {
           const s = sliders[i]
           const decimales = Math.min(

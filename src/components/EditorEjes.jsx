@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import { useState } from 'react'
 
 // Calcula un paso redondo para mostrar ~16 a 20 marcas por eje sin que se superpongan

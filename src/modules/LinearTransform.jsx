@@ -1,5 +1,5 @@
-import { useState, Fragment } from 'react'
-import { Mafs, Coordinates, Line, Vector, Polygon, usePaneContext } from 'mafs'
+import { useState, useEffect, Fragment } from 'react'
+import { Mafs, Coordinates, Line, Vector, Polygon, Plot, usePaneContext } from 'mafs'
 import Formula from '../components/Formula'
 import EditorSliders, {
   useMatrizEditable,
@@ -235,12 +235,26 @@ export default function LinearTransform() {
     autovectores: false,
     inversa: false,
   })
+  const [t, setT] = useState(1)
+  const [animando, setAnimando] = useState(false)
+  const corriendo = animando && t < 1
+
+  useEffect(() => {
+    if (!corriendo) return undefined
+    const id = setInterval(() => setT((p) => Math.min(1, p + 0.02)), 30)
+    return () => clearInterval(id)
+  }, [corriendo])
 
   const togglePanel = (id) => {
     setPaneles((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
   const [a, b, c, d] = m
+  const pa = 1 + (a - 1) * t
+  const pb = b * t
+  const pc = c * t
+  const pd = 1 + (d - 1) * t
+
   const det = a * d - b * c
   const aut = calcularAutovectores(a, b, c, d)
 
@@ -272,7 +286,15 @@ export default function LinearTransform() {
 
       <div className="presets">
         {ejemplos.map((ej) => (
-          <button key={ej.nombre} type="button" onClick={() => aplicarMatriz(ej.m)}>
+          <button
+            key={ej.nombre}
+            type="button"
+            onClick={() => {
+              aplicarMatriz(ej.m)
+              setAnimando(false)
+              setT(1)
+            }}
+          >
             {ej.nombre}
           </button>
         ))}
@@ -298,10 +320,10 @@ export default function LinearTransform() {
         preserveAspectRatio="contain"
       >
         <PlanoDeformadoInfinito
-          a={a}
-          b={b}
-          c={c}
-          d={d}
+          a={pa}
+          b={pb}
+          c={pc}
+          d={pd}
           fallbackBounds={{
             x: [ejes.x.min, ejes.x.max],
             y: [ejes.y.min, ejes.y.max],
@@ -309,12 +331,22 @@ export default function LinearTransform() {
         />
 
         <Polygon
-          points={[[0, 0], [a, c], [a + b, c + d], [b, d]]}
+          points={[[0, 0], [pa, pc], [pa + pb, pc + pd], [pb, pd]]}
           color="#facc15"
         />
 
-        <Vector tail={[0, 0]} tip={[a, c]} color="#ef4444" />
-        <Vector tail={[0, 0]} tip={[b, d]} color="#22c55e" />
+        <Plot.Parametric
+          xy={(s) => [
+            pa * Math.cos(s) + pb * Math.sin(s),
+            pc * Math.cos(s) + pd * Math.sin(s),
+          ]}
+          t={[0, 2 * Math.PI]}
+          color="#e879f9"
+          weight={2}
+        />
+
+        <Vector tail={[0, 0]} tip={[pa, pc]} color="#ef4444" />
+        <Vector tail={[0, 0]} tip={[pb, pd]} color="#22c55e" />
 
         {mostrarVectoresPropios &&
           aut.lista.map((e, i) => {
@@ -335,9 +367,51 @@ export default function LinearTransform() {
           })}
       </Mafs>
 
+      <div className="control" style={{ margin: '12px 0 4px' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            marginBottom: '6px',
+          }}
+        >
+          <span>
+            Transformación t = {t.toFixed(2)}{' '}
+            <span style={{ opacity: 0.65, fontSize: '12.5px' }}>(0 = identidad, 1 = A)</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (corriendo) {
+                setAnimando(false)
+              } else {
+                if (t >= 1) setT(0)
+                setAnimando(true)
+              }
+            }}
+          >
+            {corriendo ? '⏸ Pausar' : '▶ Reproducir'}
+          </button>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={t}
+          onChange={(e) => {
+            setAnimando(false)
+            setT(Number(e.target.value))
+          }}
+        />
+      </div>
+
       <p>
         <span style={{ color: '#ef4444' }}>Rojo</span>: dónde cae <Formula tex="(1, 0)" />.{' '}
-        <span style={{ color: '#22c55e' }}>Verde</span>: dónde cae <Formula tex="(0, 1)" />.
+        <span style={{ color: '#22c55e' }}>Verde</span>: dónde cae <Formula tex="(0, 1)" />.{' '}
+        <span style={{ color: '#e879f9' }}>Rosa</span>: círculo unitario transformado.
         {mostrarVectoresPropios && (
           <>
             {' '}

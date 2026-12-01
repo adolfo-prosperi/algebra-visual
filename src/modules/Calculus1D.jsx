@@ -266,6 +266,43 @@ function normalizarExpresion(raw) {
     .replace(/\braiz\b/gi, 'sqrt')
 }
 
+const SIN_ANALISIS = { error: true }
+
+function compilarExpresion(expr) {
+  const limpia = normalizarExpresion(expr.trim())
+  if (!limpia) return { resultado: null, estado: 'vacia' }
+
+  try {
+    const nodo = parse(limpia)
+    const comp = nodo.compile()
+    comp.evaluate({ x: 1.2345 })
+
+    let compD1 = null
+    let texD1 = ''
+    let compD2 = null
+    let texD2 = ''
+
+    try {
+      const nodoD1 = derivative(nodo, 'x')
+      compD1 = nodoD1.compile()
+      texD1 = nodoD1.toTex()
+
+      const nodoD2 = derivative(nodoD1, 'x')
+      compD2 = nodoD2.compile()
+      texD2 = nodoD2.toTex()
+    } catch {
+      // Fallback numérico
+    }
+
+    return {
+      resultado: { error: false, comp, compD1, texD1, compD2, texD2 },
+      estado: 'valida',
+    }
+  } catch {
+    return { resultado: null, estado: 'incompleta' }
+  }
+}
+
 function factorial(n) {
   let res = 1
   for (let i = 2; i <= n; i++) res *= i
@@ -306,36 +343,79 @@ function biseccionPredicado(pred, a, b, iter = 48) {
   return (lo + hi) / 2
 }
 
-function encontrarCeros(fn, xMin, xMax, muestras = 550) {
-  const ceros = []
-  const dx = (xMax - xMin) / muestras
-  let prevX = xMin
-  let prevY = fn(prevX)
-
-  for (let i = 1; i <= muestras; i++) {
-    const x = xMin + i * dx
-    const y = fn(x)
-
-    if (Number.isFinite(prevY) && Number.isFinite(y)) {
-      if (Math.abs(y) < 1e-11) {
-        if (!ceros.some((r) => Math.abs(r - x) < dx * 0.5)) {
-          ceros.push(Math.abs(x) < 1e-12 ? 0 : x)
-        }
-      } else if (prevY * y < 0 && Math.abs(y - prevY) < 50) {
-        const raiz = biseccion(fn, prevX, x)
-        const val = fn(raiz)
-        if (Number.isFinite(val) && Math.abs(val) < 1e-4) {
-          const limpia = Math.abs(raiz) < 1e-12 ? 0 : raiz
-          if (!ceros.some((r) => Math.abs(r - limpia) < dx * 0.5)) {
-            ceros.push(limpia)
-          }
-        }
-      }
+function construirMallaHibrida(xMin, xMax, muestrasTotales = 1200) {
+  const puntos = new Set()
+  const agregarMalla = (a, b, n) => {
+    if (b <= a || n <= 0) return
+    const dx = (b - a) / n
+    for (let i = 0; i <= n; i++) {
+      puntos.add(a + i * dx)
     }
-    prevX = x
-    prevY = y
   }
-  return ceros
+
+  agregarMalla(xMin, xMax, muestrasTotales)
+
+  // Mayor densidad cerca del origen para funciones con detalles finos
+  const focoMin = Math.max(xMin, -12)
+  const focoMax = Math.min(xMax, 12)
+  if (focoMax > focoMin) {
+    agregarMalla(focoMin, focoMax, 600)
+  }
+
+  return Array.from(puntos).sort((a, b) => a - b)
+}
+
+function encontrarCeros(fn, xMin, xMax, muestras = 1200, excluirCercaDe = []) {
+  const ceros = []
+  const xs = construirMallaHibrida(xMin, xMax, muestras)
+  const ys = xs.map((x) => fn(x))
+
+  const cercaDeExcluido = (r) =>
+    excluirCercaDe.some((v) => Math.abs(v - r) < 2e-3)
+
+  const agregar = (r) => {
+    const limpia = Math.abs(r) < 1e-12 ? 0 : r
+    if (cercaDeExcluido(limpia)) return
+    if (!ceros.some((z) => Math.abs(z - limpia) < 1e-4)) ceros.push(limpia)
+  }
+
+  // Raíces con cambio de signo
+  for (let i = 1; i < xs.length; i++) {
+    const prevY = ys[i - 1]
+    const y = ys[i]
+    if (!Number.isFinite(prevY) || !Number.isFinite(y)) continue
+
+    if (Math.abs(y) < 1e-11) {
+      agregar(xs[i])
+    } else if (prevY * y < 0 && Math.abs(y - prevY) < 50) {
+      const raiz = biseccion(fn, xs[i - 1], xs[i])
+      const val = fn(raiz)
+      if (Number.isFinite(val) && Math.abs(val) < 1e-4) agregar(raiz)
+    }
+  }
+
+  // Raíces de multiplicidad par (tocan el eje sin cruzarlo): mínimos locales de |f| ≈ 0
+  for (let i = 1; i < xs.length - 1; i++) {
+    const a = Math.abs(ys[i - 1])
+    const b = Math.abs(ys[i])
+    const c = Math.abs(ys[i + 1])
+    if (![a, b, c].every(Number.isFinite)) continue
+
+    if (b <= a && b <= c && b > 1e-11 && ys[i - 1] * ys[i] > 0 && ys[i] * ys[i + 1] > 0) {
+      let lo = xs[i - 1]
+      let hi = xs[i + 1]
+      for (let k = 0; k < 60; k++) {
+        const m1 = lo + (hi - lo) / 3
+        const m2 = hi - (hi - lo) / 3
+        if (Math.abs(fn(m1)) < Math.abs(fn(m2))) hi = m2
+        else lo = m1
+      }
+      const r = (lo + hi) / 2
+      if (Math.abs(fn(r)) < 1e-9) agregar(r)
+    }
+  }
+
+  return ceros.sort((p, q) => p - q)
 }
 
 function detectarAsintotas(fn, xMin, xMax) {
@@ -349,13 +429,12 @@ function detectarAsintotas(fn, xMin, xMax) {
     return Math.abs(y) > 1e8 ? 0 : 1 / y
   }
 
-  const muestras = 600
-  const dx = (xMax - xMin) / muestras
-  let prevX = xMin
-  let prevInv = invFn(prevX)
+  const xs = construirMallaHibrida(xMin, xMax, 1400)
 
-  for (let i = 1; i <= muestras; i++) {
-    const x = xMin + i * dx
+  for (let i = 1; i < xs.length; i++) {
+    const prevX = xs[i - 1]
+    const x = xs[i]
+    const prevInv = invFn(prevX)
     const inv = invFn(x)
     const yActual = fn(x)
     const yPrev = fn(prevX)
@@ -370,14 +449,14 @@ function detectarAsintotas(fn, xMin, xMax) {
       const der = Math.abs(fn(polo + 1e-5))
       if ((!Number.isFinite(izq) || izq > 40) || (!Number.isFinite(der) || der > 40)) {
         const limpio = Math.abs(polo) < 1e-10 ? 0 : polo
-        if (!verticales.some((v) => Math.abs(v - limpio) < dx)) {
+        if (!verticales.some((v) => Math.abs(v - limpio) < 1e-3)) {
           verticales.push(limpio)
         }
       }
     }
-    prevX = x
-    prevInv = inv
   }
+
+  verticales.sort((a, b) => a - b)
 
   for (const signo of [1, -1]) {
     const x1 = signo * 1e4
@@ -481,21 +560,149 @@ function formatearIntervalosTex(intervalos, xMin, xMax) {
     .join(' \\cup ')
 }
 
-function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales) {
+function refinarExtremoLocal(fn, a, b, buscarMax) {
+  let lo = a
+  let hi = b
+  for (let k = 0; k < 45; k++) {
+    const m1 = lo + (hi - lo) / 3
+    const m2 = hi - (hi - lo) / 3
+    const v1 = fn(m1)
+    const v2 = fn(m2)
+    if (!Number.isFinite(v1) || !Number.isFinite(v2)) break
+    if (buscarMax ? v1 < v2 : v1 > v2) lo = m1
+    else hi = m2
+  }
+  return fn((lo + hi) / 2)
+}
+
+function analizarParidadYPeriodicidad(fnRaw) {
+  const muestrasParidad = [
+    0.17, 0.35, 0.52, 0.73, 0.91, 1.15, 1.42, 1.78, 2.13, 2.57, 3.04, 3.61,
+    4.28, 5.19, 6.45, 7.82, 9.37, 11.6, 14.2, 17.5,
+  ]
+
+  let paresValidas = 0
+  let esPar = true
+  let esImpar = true
+  let dominioAsimetrico = false
+
+  for (const x of muestrasParidad) {
+    const yPos = fnRaw(x)
+    const yNeg = fnRaw(-x)
+    const okPos = Number.isFinite(yPos) && Math.abs(yPos) < 1e6
+    const okNeg = Number.isFinite(yNeg) && Math.abs(yNeg) < 1e6
+
+    if (okPos !== okNeg) {
+      dominioAsimetrico = true
+      esPar = false
+      esImpar = false
+      break
+    }
+    if (!okPos) continue
+
+    paresValidas++
+    const escala = Math.max(1, Math.abs(yPos), Math.abs(yNeg))
+    if (Math.abs(yNeg - yPos) > 1e-5 * escala) esPar = false
+    if (Math.abs(yNeg + yPos) > 1e-5 * escala) esImpar = false
+  }
+
+  let paridad = 'ninguna'
+  if (!dominioAsimetrico && paresValidas >= 6) {
+    if (esPar && !esImpar) paridad = 'par'
+    else if (esImpar && !esPar) paridad = 'impar'
+    else if (esPar && esImpar) paridad = 'nula'
+  }
+
+  // Detección de periodicidad (descartando funciones constantes)
+  const ptsBase = [-11.3, -7.1, -3.7, -1.2, 0.4, 2.3, 5.8, 9.4, 13.7]
+  const valsBase = ptsBase.map((x) => fnRaw(x)).filter((v) => Number.isFinite(v) && Math.abs(v) < 1e5)
+  const esConstante =
+    valsBase.length >= 4 &&
+    Math.max(...valsBase) - Math.min(...valsBase) < 1e-6
+
+  let periodo = null
+  if (!esConstante && valsBase.length >= 4) {
+    const candidatos = [
+      Math.PI / 6,
+      Math.PI / 4,
+      Math.PI / 3,
+      Math.PI / 2,
+      (2 * Math.PI) / 3,
+      Math.PI,
+      (3 * Math.PI) / 2,
+      2 * Math.PI,
+      3 * Math.PI,
+      4 * Math.PI,
+      0.5,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      10,
+    ]
+
+    // También estimar posibles períodos a partir de ceros consecutivos
+    const cerosLocales = encontrarCeros(fnRaw, -15, 15, 600, [])
+    for (let i = 1; i < cerosLocales.length; i++) {
+      const diff = cerosLocales[i] - cerosLocales[i - 1]
+      if (diff > 0.15 && diff < 25) {
+        candidatos.push(diff, 2 * diff)
+      }
+    }
+
+    candidatos.sort((a, b) => a - b)
+
+    const muestrasPer = [
+      -13.2, -9.8, -6.4, -4.1, -2.3, -0.9, 0.2, 1.3, 2.7, 4.5, 6.9, 9.1, 12.4,
+    ]
+
+    for (const T of candidatos) {
+      if (T <= 0.1) continue
+      let validos = 0
+      let coincide = true
+      for (const x of muestrasPer) {
+        const y1 = fnRaw(x)
+        const y2 = fnRaw(x + T)
+        const ok1 = Number.isFinite(y1) && Math.abs(y1) < 1e5
+        const ok2 = Number.isFinite(y2) && Math.abs(y2) < 1e5
+        if (ok1 !== ok2) {
+          coincide = false
+          break
+        }
+        if (!ok1) continue
+        validos++
+        const escala = Math.max(1, Math.abs(y1), Math.abs(y2))
+        if (Math.abs(y2 - y1) > 1e-5 * escala) {
+          coincide = false
+          break
+        }
+      }
+      if (coincide && validos >= 6) {
+        periodo = T
+        break
+      }
+    }
+  }
+
+  return { paridad, periodo }
+}
+
+function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales, puntosRupturaExtra = []) {
   const esRealValido = (x) => {
     const y = fnRaw(x)
     return Number.isFinite(y) && Math.abs(y) < 1e6
   }
 
-  const muestras = 600
-  const dx = (xMax - xMin) / muestras
+  const xs = construirMallaHibrida(xMin, xMax, 1200)
   const fronteras = []
 
-  let prevX = xMin
+  let prevX = xs[0]
   let prevOk = esRealValido(prevX)
 
-  for (let i = 1; i <= muestras; i++) {
-    const x = xMin + i * dx
+  for (let i = 1; i < xs.length; i++) {
+    const x = xs[i]
     const ok = esRealValido(x)
     if (ok !== prevOk) {
       const borde = biseccionPredicado(esRealValido, prevX, x)
@@ -508,7 +715,7 @@ function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales) {
     prevOk = ok
   }
 
-  const rupturas = [...fronteras, ...verticales]
+  const rupturas = [...fronteras, ...verticales, ...puntosRupturaExtra]
     .filter((x) => x > xMin + 1e-5 && x < xMax - 1e-5)
     .sort((a, b) => a - b)
     .filter((x, i, arr) => i === 0 || Math.abs(x - arr[i - 1]) > 1e-3)
@@ -535,14 +742,26 @@ function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales) {
       excluidosX.push(b)
     }
 
-    intervalosDominio.push({
-      a,
-      b,
-      abiertoIzq,
-      abiertoDer,
-      infIzq: Math.abs(a - xMin) < 1e-4,
-      infDer: Math.abs(b - xMax) < 1e-4,
-    })
+    // Fusionar intervalos contiguos si el punto intermedio sí pertenece al dominio
+    if (
+      intervalosDominio.length > 0 &&
+      !abiertoIzq &&
+      !intervalosDominio[intervalosDominio.length - 1].abiertoDer &&
+      Math.abs(intervalosDominio[intervalosDominio.length - 1].b - a) < 1e-4
+    ) {
+      intervalosDominio[intervalosDominio.length - 1].b = b
+      intervalosDominio[intervalosDominio.length - 1].abiertoDer = abiertoDer
+      intervalosDominio[intervalosDominio.length - 1].infDer = Math.abs(b - xMax) < 1e-4
+    } else {
+      intervalosDominio.push({
+        a,
+        b,
+        abiertoIzq,
+        abiertoDer,
+        infIzq: Math.abs(a - xMin) < 1e-4,
+        infDer: Math.abs(b - xMax) < 1e-4,
+      })
+    }
   }
 
   const subIntervalosY = []
@@ -554,24 +773,37 @@ function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales) {
     const end = dom.b - margenB
     if (end <= start) continue
 
-    const pasosSub = 220
+    const pasosSub = 480
     const h = (end - start) / pasosSub
     let yLo = Infinity
     let yHi = -Infinity
-    const ys = []
+    const pts = []
 
     for (let k = 0; k <= pasosSub; k++) {
       const x = start + k * h
       const y = fnRaw(x)
       if (Number.isFinite(y) && Math.abs(y) < 1e5) {
-        ys.push(y)
+        pts.push({ x, y })
         if (y < yLo) yLo = y
         if (y > yHi) yHi = y
       }
     }
 
-    if (ys.length < 2) continue
+    if (pts.length < 2) continue
 
+    // Refinar mínimos y máximos locales interiores para obtener cotas exactas
+    for (let k = 1; k < pts.length - 1; k++) {
+      if (pts[k].y <= pts[k - 1].y && pts[k].y <= pts[k + 1].y) {
+        const yRef = refinarExtremoLocal(fnRaw, pts[k - 1].x, pts[k + 1].x, false)
+        if (Number.isFinite(yRef) && yRef < yLo) yLo = yRef
+      }
+      if (pts[k].y >= pts[k - 1].y && pts[k].y >= pts[k + 1].y) {
+        const yRef = refinarExtremoLocal(fnRaw, pts[k - 1].x, pts[k + 1].x, true)
+        if (Number.isFinite(yRef) && yRef > yHi) yHi = yRef
+      }
+    }
+
+    const ys = pts.map((p) => p.y)
     let tiendeMasInf = false
     let tiendeMenosInf = false
 
@@ -628,11 +860,13 @@ function analizarDominioEImagen(fnRaw, xMin, xMax, verticales, horizontales) {
     }
   }
 
-  return { intervalosDominio, excluidosX, intervalosImagen }
+  const simetria = analizarParidadYPeriodicidad(fnRaw)
+
+  return { intervalosDominio, excluidosX, intervalosImagen, simetria }
 }
 
 // ============================================================================
-// SLIDER DE PARÁMETRO (SIN DESBORDES EN PANELES ESTRECHOS)
+// SLIDER DE PARÁMETRO
 // ============================================================================
 
 function SliderParametro({
@@ -760,7 +994,6 @@ function SliderParametro({
   )
 }
 
-// Rastrea el viewport real en tiempo real (pan + zoom)
 function EjesYViewport({ fallbackBounds, boundsRef, onViewportChange }) {
   const pane = usePaneContext()
   const [xMin, xMax] = pane?.xPaneRange ?? fallbackBounds.x
@@ -788,7 +1021,7 @@ function EjesYViewport({ fallbackBounds, boundsRef, onViewportChange }) {
 }
 
 // ============================================================================
-// CALCULADORA CIENTÍFICA (ESCRITURA DIRECTA + POTENCIAS ANIDADAS + BORRADO ATÓMICO)
+// CALCULADORA CIENTÍFICA (FÓRMULA ÚNICA, POR TRAMOS Y SEGUNDA FUNCIÓN g(x))
 // ============================================================================
 
 const FUNCIONES_VISOR = [
@@ -807,13 +1040,24 @@ const FUNCIONES_VISOR = [
   { raw: 'cos(', vis: 'cos(' },
   { raw: 'tan(', vis: 'tg(' },
   { raw: 'tg(', vis: 'tg(' },
+  { raw: 'abs(', vis: '|' },
   { raw: 'ln(', vis: 'ln(' },
   { raw: 'exp(', vis: 'exp(' },
-  { raw: 'abs(', vis: 'abs(' },
   { raw: 'pi', vis: 'π' },
 ]
 
-// Renderiza recursivamente fragmentos de la expresión (permite potencias múltiples/anidadas)
+function buscarCierreParentesis(expr, inicioContenido, fin) {
+  let nivel = 1
+  for (let p = inicioContenido; p < fin; p++) {
+    if (expr[p] === '(') nivel++
+    else if (expr[p] === ')') {
+      nivel--
+      if (nivel === 0) return p
+    }
+  }
+  return -1
+}
+
 function renderizarSegmentoVisor(expr, inicio, fin, cursor) {
   const elementos = []
   let i = inicio
@@ -822,10 +1066,9 @@ function renderizarSegmentoVisor(expr, inicio, fin, cursor) {
     cursor === pos ? <span key={`cur-${pos}`} className="calc-cursor" /> : null
 
   while (i < fin) {
-    // 1. Potencia `^` -> superíndice recursivo
     if (expr[i] === '^') {
       const inicioCaret = i
-      i++ // saltar '^'
+      i++
       const supStart = i
       let supEnd = i
 
@@ -839,13 +1082,11 @@ function renderizarSegmentoVisor(expr, inicio, fin, cursor) {
             if (nivel === 0) break
           }
         } else {
-          // Consumir exponente (incluyendo signos iniciales o potencias encadenadas a^b^c)
           if (expr[supEnd] === '-' || expr[supEnd] === '+') {
             supEnd++
           }
           while (supEnd < fin && /[0-9a-zA-Zπ.^]/.test(expr[supEnd])) {
             if (expr[supEnd] === '^') {
-              // Encadenar el resto del exponente recursivamente
               supEnd = fin
               break
             }
@@ -900,7 +1141,45 @@ function renderizarSegmentoVisor(expr, inicio, fin, cursor) {
       continue
     }
 
-    // 2. Funciones y constantes conocidas (sqrt(, sen(, pi, etc.)
+    // Valor absoluto abs(...) renderizado como |...|
+    if (expr.startsWith('abs(', i) && i + 4 <= fin) {
+      const inicioAbs = i
+      const contenidoStart = i + 4
+      const cierrePos = buscarCierreParentesis(expr, contenidoStart, fin)
+
+      elementos.push(
+        <span
+          key={`abs-l-${inicioAbs}`}
+          data-pos={inicioAbs}
+          style={{ color: '#c084fc', fontWeight: 500, padding: '0 1px' }}
+        >
+          |
+        </span>
+      )
+
+      if (cierrePos !== -1) {
+        elementos.push(renderCursorSi(contenidoStart))
+        elementos.push(
+          ...renderizarSegmentoVisor(expr, contenidoStart, cierrePos, cursor)
+        )
+        elementos.push(
+          <span
+            key={`abs-r-${cierrePos}`}
+            data-pos={cierrePos}
+            style={{ color: '#c084fc', fontWeight: 500, padding: '0 1px' }}
+          >
+            |
+          </span>
+        )
+        i = cierrePos + 1
+        elementos.push(renderCursorSi(i))
+      } else {
+        i = contenidoStart
+        elementos.push(renderCursorSi(i))
+      }
+      continue
+    }
+
     const fnMatch = FUNCIONES_VISOR.find((f) => expr.startsWith(f.raw, i))
     if (fnMatch && i + fnMatch.raw.length <= fin) {
       const inicioFn = i
@@ -922,7 +1201,6 @@ function renderizarSegmentoVisor(expr, inicio, fin, cursor) {
       continue
     }
 
-    // 3. Carácter individual
     const pos = i
     const ch = expr[i]
     let displayCh = ch
@@ -1015,121 +1293,239 @@ const TECLAS_CALCULADORA = [
   ],
 ]
 
-function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
+function InputCorteTramo({ value, onChange, ariaLabel }) {
+  const [texto, setTexto] = useState(String(value))
+  const [enfocado, setEnfocado] = useState(false)
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      value={enfocado ? texto : String(value)}
+      onFocus={() => {
+        setTexto(String(value))
+        setEnfocado(true)
+      }}
+      onChange={(e) => {
+        const raw = e.target.value
+        setTexto(raw)
+        const num = parseFloat(raw.replace(',', '.'))
+        if (Number.isFinite(num) && !raw.endsWith('.') && raw !== '-') {
+          onChange(num)
+        }
+      }}
+      onBlur={() => {
+        setEnfocado(false)
+        const num = parseFloat(texto.replace(',', '.'))
+        if (Number.isFinite(num)) onChange(num)
+        setTexto(String(value))
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      style={{
+        width: '54px',
+        padding: '2px 5px',
+        textAlign: 'center',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: '13px',
+        borderRadius: '6px',
+        border: '1px solid rgba(56, 189, 248, 0.5)',
+        background: 'rgba(15, 23, 42, 0.55)',
+        color: 'inherit',
+      }}
+    />
+  )
+}
+
+function CalculadoraFuncion({
+  modoTramos,
+  onToggleModoTramos,
+  expr,
+  onChangeExpr,
+  tramosConfig,
+  onChangeTramosConfig,
+  gActiva,
+  onToggleGActiva,
+  exprG,
+  onChangeExprG,
+  estadoCompilacion,
+  version,
+}) {
+  // Objetivo activo: 'f', 't0', 't1', 't2', o 'g'
+  const [objetivo, setObjetivo] = useState('f')
   const [cursor, setCursor] = useState(expr.length)
+  const [versionVista, setVersionVista] = useState(version)
+
+  const objetivoEfectivo =
+    objetivo === 'g' && gActiva
+      ? 'g'
+      : modoTramos
+        ? ['t0', 't1', 't2'].includes(objetivo)
+          ? objetivo
+          : 't0'
+        : 'f'
+
+  const exprActiva =
+    objetivoEfectivo === 'g'
+      ? exprG
+      : objetivoEfectivo === 't0'
+        ? tramosConfig.exprs[0]
+        : objetivoEfectivo === 't1'
+          ? tramosConfig.exprs[1]
+          : objetivoEfectivo === 't2'
+            ? tramosConfig.exprs[2]
+            : expr
+
+  if (version !== versionVista) {
+    setVersionVista(version)
+    const lenInicial = modoTramos ? tramosConfig.exprs[0].length : expr.length
+    setObjetivo(modoTramos ? 't0' : 'f')
+    setCursor(lenInicial)
+  }
+
+  const actualizarExprActiva = useCallback(
+    (nueva) => {
+      if (objetivoEfectivo === 'g') {
+        onChangeExprG(nueva)
+      } else if (objetivoEfectivo === 't0') {
+        const copia = [...tramosConfig.exprs]
+        copia[0] = nueva
+        onChangeTramosConfig({ ...tramosConfig, exprs: copia })
+      } else if (objetivoEfectivo === 't1') {
+        const copia = [...tramosConfig.exprs]
+        copia[1] = nueva
+        onChangeTramosConfig({ ...tramosConfig, exprs: copia })
+      } else if (objetivoEfectivo === 't2') {
+        const copia = [...tramosConfig.exprs]
+        copia[2] = nueva
+        onChangeTramosConfig({ ...tramosConfig, exprs: copia })
+      } else {
+        onChangeExpr(nueva)
+      }
+    },
+    [
+      objetivoEfectivo,
+      onChangeExpr,
+      onChangeExprG,
+      tramosConfig,
+      onChangeTramosConfig,
+    ]
+  )
+
   const [tecladoAbierto, setTecladoAbierto] = useState(true)
   const visorRef = useRef(null)
 
-  const cursorSeguro = Math.max(0, Math.min(cursor, expr.length))
-
-  // Sincroniza el cursor si la expresión cambia externamente (ej. clic en presets)
-  useEffect(() => {
-    setCursor((c) => Math.max(0, Math.min(c, expr.length)))
-  }, [expr])
+  const cursorSeguro = Math.max(0, Math.min(cursor, exprActiva.length))
 
   const insertarEnCursor = useCallback(
     (texto, offset = 0) => {
-      const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
-      const nueva = expr.slice(0, pos) + texto + expr.slice(pos)
+      const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
+      if (texto === ')' && exprActiva[pos] === ')') {
+        setCursor(pos + 1)
+        return
+      }
+      const nueva = exprActiva.slice(0, pos) + texto + exprActiva.slice(pos)
       const siguientePos = Math.max(
         0,
         Math.min(pos + texto.length + offset, nueva.length)
       )
-      onChangeExpr(nueva)
+      actualizarExprActiva(nueva)
       setCursor(siguientePos)
     },
-    [expr, cursorSeguro, onChangeExpr]
+    [exprActiva, cursorSeguro, actualizarExprActiva]
   )
 
   const insertarPotencia = useCallback(
     (expStr) => {
-      const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
-      const antes = expr.slice(0, pos)
-      // Evita `^^` inválido si el cursor ya está justo detrás de `^`
+      const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
+      const antes = exprActiva.slice(0, pos)
       if (antes.endsWith('^')) {
         if (expStr) {
           insertarEnCursor(expStr, 0)
         }
         return
       }
-      // Si el visor está vacío o tras un operador/paréntesis, antepone `x` automáticamente
       const necesitaBase = pos === 0 || /[+\-*/(^]$/.test(antes)
       const prefijo = necesitaBase ? 'x^' : '^'
       insertarEnCursor(prefijo + expStr, 0)
     },
-    [expr, cursorSeguro, insertarEnCursor]
+    [exprActiva, cursorSeguro, insertarEnCursor]
   )
 
-  // Borrado atómico: elimina tokens completos como `sqrt(`, `sen(`, `ln(`, `pi` sin dejar texto roto
   const borrarAtras = useCallback(() => {
-    const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
+    const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
     if (pos === 0) return
 
-    const antes = expr.slice(0, pos)
-    const tokenAntes = FUNCIONES_VISOR.find((f) => antes.endsWith(f.raw))
-
-    if (tokenAntes) {
-      const inicioToken = pos - tokenAntes.raw.length
-      // Si era `sqrt(|)` (paréntesis vacío), elimina también el `)` de cierre
-      const tieneCierreVacio =
-        tokenAntes.raw.endsWith('(') && expr[pos] === ')'
-      const finBorrado = tieneCierreVacio ? pos + 1 : pos
-      const nueva = expr.slice(0, inicioToken) + expr.slice(finBorrado)
-      onChangeExpr(nueva)
+    const antes = exprActiva.slice(0, pos)
+    if (antes.endsWith('abs()')) {
+      const inicioToken = pos - 5
+      actualizarExprActiva(exprActiva.slice(0, inicioToken) + exprActiva.slice(pos))
       setCursor(inicioToken)
       return
     }
 
-    // Si está dentro de un paréntesis vacío `(|)`, borra ambos paréntesis
-    if (expr[pos - 1] === '(' && expr[pos] === ')') {
-      const nueva = expr.slice(0, pos - 1) + expr.slice(pos + 1)
-      onChangeExpr(nueva)
+    const tokenAntes = FUNCIONES_VISOR.find((f) => antes.endsWith(f.raw))
+
+    if (tokenAntes) {
+      const inicioToken = pos - tokenAntes.raw.length
+      const tieneCierreVacio =
+        tokenAntes.raw.endsWith('(') && exprActiva[pos] === ')'
+      const finBorrado = tieneCierreVacio ? pos + 1 : pos
+      const nueva = exprActiva.slice(0, inicioToken) + exprActiva.slice(finBorrado)
+      actualizarExprActiva(nueva)
+      setCursor(inicioToken)
+      return
+    }
+
+    if (exprActiva[pos - 1] === '(' && exprActiva[pos] === ')') {
+      const nueva = exprActiva.slice(0, pos - 1) + exprActiva.slice(pos + 1)
+      actualizarExprActiva(nueva)
       setCursor(pos - 1)
       return
     }
 
-    const nueva = expr.slice(0, pos - 1) + expr.slice(pos)
-    onChangeExpr(nueva)
+    const nueva = exprActiva.slice(0, pos - 1) + exprActiva.slice(pos)
+    actualizarExprActiva(nueva)
     setCursor(pos - 1)
-  }, [expr, cursorSeguro, onChangeExpr])
+  }, [exprActiva, cursorSeguro, actualizarExprActiva])
 
   const borrarAdelante = useCallback(() => {
-    const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
-    if (pos >= expr.length) return
+    const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
+    if (pos >= exprActiva.length) return
 
-    const despues = expr.slice(pos)
+    const despues = exprActiva.slice(pos)
     const tokenDespues = FUNCIONES_VISOR.find((f) => despues.startsWith(f.raw))
     if (tokenDespues) {
       const finToken = pos + tokenDespues.raw.length
       const tieneCierreVacio =
-        tokenDespues.raw.endsWith('(') && expr[finToken] === ')'
+        tokenDespues.raw.endsWith('(') && exprActiva[finToken] === ')'
       const nueva =
-        expr.slice(0, pos) + expr.slice(tieneCierreVacio ? finToken + 1 : finToken)
-      onChangeExpr(nueva)
+        exprActiva.slice(0, pos) +
+        exprActiva.slice(tieneCierreVacio ? finToken + 1 : finToken)
+      actualizarExprActiva(nueva)
       return
     }
 
-    const nueva = expr.slice(0, pos) + expr.slice(pos + 1)
-    onChangeExpr(nueva)
-  }, [expr, cursorSeguro, onChangeExpr])
+    const nueva = exprActiva.slice(0, pos) + exprActiva.slice(pos + 1)
+    actualizarExprActiva(nueva)
+  }, [exprActiva, cursorSeguro, actualizarExprActiva])
 
   const moverIzquierda = useCallback(() => {
-    const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
+    const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
     if (pos === 0) return
-    const antes = expr.slice(0, pos)
+    const antes = exprActiva.slice(0, pos)
     const tokenAntes = FUNCIONES_VISOR.find((f) => antes.endsWith(f.raw))
     setCursor(tokenAntes ? pos - tokenAntes.raw.length : pos - 1)
-  }, [expr, cursorSeguro])
+  }, [exprActiva, cursorSeguro])
 
   const moverDerecha = useCallback(() => {
-    const pos = Math.max(0, Math.min(cursorSeguro, expr.length))
-    if (pos >= expr.length) return
-    const despues = expr.slice(pos)
+    const pos = Math.max(0, Math.min(cursorSeguro, exprActiva.length))
+    if (pos >= exprActiva.length) return
+    const despues = exprActiva.slice(pos)
     const tokenDespues = FUNCIONES_VISOR.find((f) => despues.startsWith(f.raw))
     setCursor(tokenDespues ? pos + tokenDespues.raw.length : pos + 1)
-  }, [expr, cursorSeguro])
+  }, [exprActiva, cursorSeguro])
 
-  // Listener global de teclado: permite escribir f(x) directamente sin tener que tocar el recuadro
   useEffect(() => {
     const onGlobalKeyDown = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -1157,7 +1553,7 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
       }
       if (e.key === 'End') {
         e.preventDefault()
-        setCursor(expr.length)
+        setCursor(exprActiva.length)
         return
       }
       if (e.key === 'Backspace') {
@@ -1168,6 +1564,15 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
       if (e.key === 'Delete') {
         e.preventDefault()
         borrarAdelante()
+        return
+      }
+      if (e.key === '|') {
+        e.preventDefault()
+        if (exprActiva[cursorSeguro] === ')') {
+          setCursor(cursorSeguro + 1)
+        } else {
+          insertarEnCursor('abs()', -1)
+        }
         return
       }
       if (e.key.length === 1 && /[0-9a-zA-Z+\-*/^().]/.test(e.key)) {
@@ -1185,7 +1590,8 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
     window.addEventListener('keydown', onGlobalKeyDown)
     return () => window.removeEventListener('keydown', onGlobalKeyDown)
   }, [
-    expr.length,
+    exprActiva,
+    cursorSeguro,
     moverIzquierda,
     moverDerecha,
     borrarAtras,
@@ -1195,11 +1601,10 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
   ])
 
   const manejarTeclaBoton = (tecla, e) => {
-    // Evita que el botón retenga el foco y bloquee teclas como Espacio/Enter
     e?.currentTarget?.blur()
 
     if (tecla.action === 'clear') {
-      onChangeExpr('')
+      actualizarExprActiva('')
       setCursor(0)
       return
     }
@@ -1226,23 +1631,23 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
     insertarEnCursor(tecla.insert, tecla.cursorOffset || 0)
   }
 
-  const manejarClicVisor = (e) => {
-    // Si había otro input enfocado (ej. un slider), lo desenfoca para que el teclado escriba aquí
+  const manejarClicFilaVisor = (e, nuevoObjetivo, textoFila) => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
+    setObjetivo(nuevoObjetivo)
     const target = e.target.closest('[data-pos]')
     if (!target) {
-      setCursor(expr.length)
+      setCursor(textoFila.length)
       return
     }
     const pos = Number(target.getAttribute('data-pos'))
     const rect = target.getBoundingClientRect()
     const mitad = rect.left + rect.width / 2
-    const despues = expr.slice(pos)
+    const despues = textoFila.slice(pos)
     const token = FUNCIONES_VISOR.find((f) => despues.startsWith(f.raw))
     const salto = token ? token.raw.length : 1
-    setCursor(e.clientX > mitad ? Math.min(expr.length, pos + salto) : pos)
+    setCursor(e.clientX > mitad ? Math.min(textoFila.length, pos + salto) : pos)
   }
 
   const estiloBoton = (tipo) => {
@@ -1263,10 +1668,12 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
     return base
   }
 
+  const { exprs, cortes, cerradosIzq, cantidad } = tramosConfig
+
   return (
     <div
       style={{
-        maxWidth: '640px',
+        maxWidth: '680px',
         margin: '12px auto 16px',
         borderRadius: '16px',
         border: '1px solid rgba(148, 163, 184, 0.38)',
@@ -1276,12 +1683,8 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
     >
       <div
         ref={visorRef}
-        role="textbox"
-        aria-label="Pantalla de función f(x)"
-        onClick={manejarClicVisor}
         style={{
           padding: '14px 16px',
-          cursor: 'text',
           background: 'rgba(0, 0, 0, 0.22)',
           borderBottom: tecladoAbierto
             ? '1px solid rgba(148, 163, 184, 0.25)'
@@ -1289,14 +1692,16 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
           boxShadow: 'inset 0 0 0 1.5px rgba(56, 189, 248, 0.45)',
         }}
       >
+        {/* Barra superior de estado y modos */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            marginBottom: '6px',
+            flexWrap: 'wrap',
+            gap: '8px',
+            marginBottom: '10px',
             fontSize: '11.5px',
-            opacity: 0.85,
           }}
         >
           <span>
@@ -1305,57 +1710,394 @@ function CalculadoraFuncion({ expr, onChangeExpr, estadoCompilacion }) {
             ) : estadoCompilacion === 'vacia' ? (
               <span>Escribe directamente con tu teclado o los botones</span>
             ) : (
-              <span style={{ color: '#22c55e' }}>● Listo para escribir (teclado activo)</span>
+              <span style={{ color: '#22c55e' }}>
+                ● Editando{' '}
+                <strong>
+                  {objetivoEfectivo === 'g'
+                    ? 'g(x)'
+                    : objetivoEfectivo.startsWith('t')
+                      ? `tramo ${Number(objetivoEfectivo[1]) + 1} de f(x)`
+                      : 'f(x)'}
+                </strong>
+              </span>
             )}
           </span>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              setTecladoAbierto((v) => !v)
-            }}
-            style={{
-              padding: '2px 9px',
-              fontSize: '11.5px',
-              borderColor: tecladoAbierto ? '#38bdf8' : undefined,
-            }}
-          >
-            {tecladoAbierto ? 'Ocultar teclado' : '⌨ Teclado'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                const siguiente = !modoTramos
+                onToggleModoTramos(siguiente)
+                setObjetivo(siguiente ? 't0' : 'f')
+                setCursor(
+                  siguiente
+                    ? tramosConfig.exprs[0].length
+                    : expr.length
+                )
+              }}
+              style={{
+                padding: '2px 9px',
+                fontSize: '11.5px',
+                borderColor: modoTramos ? '#38bdf8' : undefined,
+                background: modoTramos ? 'rgba(56, 189, 248, 0.16)' : undefined,
+              }}
+            >
+              {modoTramos ? '✓ Por tramos' : 'Por tramos'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const siguiente = !gActiva
+                onToggleGActiva(siguiente)
+                if (siguiente) {
+                  setObjetivo('g')
+                  setCursor(exprG.length)
+                } else if (objetivoEfectivo === 'g') {
+                  setObjetivo(modoTramos ? 't0' : 'f')
+                  setCursor(modoTramos ? tramosConfig.exprs[0].length : expr.length)
+                }
+              }}
+              style={{
+                padding: '2px 9px',
+                fontSize: '11.5px',
+                borderColor: gActiva ? '#fbbf24' : undefined,
+                color: gActiva ? '#fbbf24' : undefined,
+                background: gActiva ? 'rgba(251, 191, 36, 0.15)' : undefined,
+              }}
+            >
+              {gActiva ? '✓ g(x) activa' : '+ Comparar g(x)'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTecladoAbierto((v) => !v)}
+              style={{
+                padding: '2px 9px',
+                fontSize: '11.5px',
+                borderColor: tecladoAbierto ? '#38bdf8' : undefined,
+              }}
+            >
+              {tecladoAbierto ? 'Ocultar teclado' : '⌨ Teclado'}
+            </button>
+          </div>
         </div>
 
-        <div
-          style={{
-            minHeight: '42px',
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            fontSize: '23px',
-            fontFamily: 'KaTeX_Main, Georgia, "Times New Roman", serif',
-            letterSpacing: '0.02em',
-            lineHeight: 1.4,
-          }}
-        >
-          <span
+        {/* Visor de f(x): Fórmula única o Por tramos */}
+        {!modoTramos ? (
+          <div
+            role="textbox"
+            aria-label="Pantalla de función f(x)"
+            onClick={(e) => manejarClicFilaVisor(e, 'f', expr)}
             style={{
-              color: '#38bdf8',
-              fontStyle: 'italic',
-              marginRight: '10px',
-              userSelect: 'none',
+              minHeight: '42px',
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              cursor: 'text',
+              padding: '4px 8px',
+              borderRadius: '10px',
+              border:
+                objetivoEfectivo === 'f'
+                  ? '1px solid rgba(56, 189, 248, 0.55)'
+                  : '1px solid transparent',
+              background:
+                objetivoEfectivo === 'f'
+                  ? 'rgba(56, 189, 248, 0.06)'
+                  : 'transparent',
+              fontSize: '23px',
+              fontFamily: 'KaTeX_Main, Georgia, "Times New Roman", serif',
+              letterSpacing: '0.02em',
+              lineHeight: 1.4,
             }}
           >
-            f(x) =
-          </span>
-
-          {cursorSeguro === 0 && <span className="calc-cursor" />}
-          {renderizarSegmentoVisor(expr, 0, expr.length, cursorSeguro)}
-          {expr.length === 0 && (
-            <span style={{ opacity: 0.35, fontSize: '17px', fontStyle: 'italic' }}>
-              0
+            <span
+              style={{
+                color: '#38bdf8',
+                fontStyle: 'italic',
+                marginRight: '10px',
+                userSelect: 'none',
+              }}
+            >
+              f(x) =
             </span>
-          )}
-        </div>
+
+            {objetivoEfectivo === 'f' && cursorSeguro === 0 && (
+              <span className="calc-cursor" />
+            )}
+            {renderizarSegmentoVisor(
+              expr,
+              0,
+              expr.length,
+              objetivoEfectivo === 'f' ? cursorSeguro : -1
+            )}
+            {expr.length === 0 && (
+              <span style={{ opacity: 0.35, fontSize: '17px', fontStyle: 'italic' }}>
+                0
+              </span>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+              }}
+            >
+              <span
+                style={{
+                  color: '#38bdf8',
+                  fontStyle: 'italic',
+                  fontSize: '21px',
+                  fontFamily: 'KaTeX_Main, Georgia, "Times New Roman", serif',
+                  userSelect: 'none',
+                }}
+              >
+                f(x) =
+              </span>
+
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  paddingLeft: '10px',
+                  borderLeft: '2.5px solid #38bdf8',
+                  borderRadius: '6px',
+                }}
+              >
+                {Array.from({ length: cantidad }).map((_, idx) => {
+                  const idTramo = `t${idx}`
+                  const activo = objetivoEfectivo === idTramo
+                  const textoTramo = exprs[idx]
+
+                  return (
+                    <div
+                      key={idTramo}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        padding: '4px 8px',
+                        borderRadius: '8px',
+                        border: activo
+                          ? '1px solid rgba(56, 189, 248, 0.55)'
+                          : '1px solid rgba(148, 163, 184, 0.2)',
+                        background: activo
+                          ? 'rgba(56, 189, 248, 0.08)'
+                          : 'transparent',
+                      }}
+                    >
+                      <div
+                        role="textbox"
+                        aria-label={`Tramo ${idx + 1}`}
+                        onClick={(e) =>
+                          manejarClicFilaVisor(e, idTramo, textoTramo)
+                        }
+                        style={{
+                          flex: '1 1 160px',
+                          minHeight: '30px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          cursor: 'text',
+                          fontSize: '19px',
+                          fontFamily:
+                            'KaTeX_Main, Georgia, "Times New Roman", serif',
+                        }}
+                      >
+                        {activo && cursorSeguro === 0 && (
+                          <span className="calc-cursor" />
+                        )}
+                        {renderizarSegmentoVisor(
+                          textoTramo,
+                          0,
+                          textoTramo.length,
+                          activo ? cursorSeguro : -1
+                        )}
+                        {textoTramo.length === 0 && (
+                          <span style={{ opacity: 0.35, fontSize: '15px' }}>
+                            0
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Condición del dominio del tramo */}
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          fontSize: '13px',
+                          fontFamily: 'KaTeX_Main, Georgia, serif',
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span style={{ opacity: 0.7 }}>si</span>
+                        {idx === 0 && (
+                          <>
+                            <span style={{ color: '#38bdf8' }}>x</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const c = [...cerradosIzq]
+                                c[0] = !c[0]
+                                onChangeTramosConfig({ ...tramosConfig, cerradosIzq: c })
+                              }}
+                              style={{ padding: '1px 6px', fontSize: '13px' }}
+                            >
+                              {cerradosIzq[0] ? '≤' : '<'}
+                            </button>
+                            <InputCorteTramo
+                              value={cortes[0]}
+                              ariaLabel="Corte 1"
+                              onChange={(num) => {
+                                const c = [...cortes]
+                                c[0] = num
+                                if (c[1] <= num) c[1] = num + 1
+                                onChangeTramosConfig({ ...tramosConfig, cortes: c })
+                              }}
+                            />
+                          </>
+                        )}
+
+                        {idx === 1 && cantidad === 2 && (
+                          <>
+                            <span style={{ color: '#38bdf8' }}>x</span>
+                            <span>{cerradosIzq[0] ? '>' : '≥'}</span>
+                            <span style={{ fontFamily: 'monospace' }}>
+                              {cortes[0]}
+                            </span>
+                          </>
+                        )}
+
+                        {idx === 1 && cantidad === 3 && (
+                          <>
+                            <span style={{ fontFamily: 'monospace' }}>
+                              {cortes[0]}
+                            </span>
+                            <span>{cerradosIzq[0] ? '<' : '≤'}</span>
+                            <span style={{ color: '#38bdf8' }}>x</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const c = [...cerradosIzq]
+                                c[1] = !c[1]
+                                onChangeTramosConfig({ ...tramosConfig, cerradosIzq: c })
+                              }}
+                              style={{ padding: '1px 6px', fontSize: '13px' }}
+                            >
+                              {cerradosIzq[1] ? '≤' : '<'}
+                            </button>
+                            <InputCorteTramo
+                              value={cortes[1]}
+                              ariaLabel="Corte 2"
+                              onChange={(num) => {
+                                const c = [...cortes]
+                                c[1] = num <= c[0] ? c[0] + 1 : num
+                                onChangeTramosConfig({ ...tramosConfig, cortes: c })
+                              }}
+                            />
+                          </>
+                        )}
+
+                        {idx === 2 && (
+                          <>
+                            <span style={{ color: '#38bdf8' }}>x</span>
+                            <span>{cerradosIzq[1] ? '>' : '≥'}</span>
+                            <span style={{ fontFamily: 'monospace' }}>
+                              {cortes[1]}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const nuevaCant = cantidad === 2 ? 3 : 2
+                  if (nuevaCant === 2 && objetivoEfectivo === 't2') {
+                    setObjetivo('t1')
+                    setCursor(exprs[1].length)
+                  }
+                  onChangeTramosConfig({ ...tramosConfig, cantidad: nuevaCant })
+                }}
+                style={{ padding: '2px 9px', fontSize: '11.5px' }}
+              >
+                {cantidad === 2 ? '+ Agregar 3er tramo' : '− Quitar 3er tramo'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Visor opcional de g(x) */}
+        {gActiva && (
+          <div
+            role="textbox"
+            aria-label="Pantalla de función g(x)"
+            onClick={(e) => manejarClicFilaVisor(e, 'g', exprG)}
+            style={{
+              marginTop: '8px',
+              minHeight: '38px',
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              cursor: 'text',
+              padding: '4px 8px',
+              borderRadius: '10px',
+              border:
+                objetivoEfectivo === 'g'
+                  ? '1px solid rgba(251, 191, 36, 0.65)'
+                  : '1px solid rgba(251, 191, 36, 0.25)',
+              background:
+                objetivoEfectivo === 'g'
+                  ? 'rgba(251, 191, 36, 0.08)'
+                  : 'transparent',
+              fontSize: '21px',
+              fontFamily: 'KaTeX_Main, Georgia, "Times New Roman", serif',
+              letterSpacing: '0.02em',
+              lineHeight: 1.4,
+            }}
+          >
+            <span
+              style={{
+                color: '#fbbf24',
+                fontStyle: 'italic',
+                marginRight: '10px',
+                userSelect: 'none',
+              }}
+            >
+              g(x) =
+            </span>
+
+            {objetivoEfectivo === 'g' && cursorSeguro === 0 && (
+              <span className="calc-cursor" />
+            )}
+            {renderizarSegmentoVisor(
+              exprG,
+              0,
+              exprG.length,
+              objetivoEfectivo === 'g' ? cursorSeguro : -1
+            )}
+            {exprG.length === 0 && (
+              <span style={{ opacity: 0.35, fontSize: '16px', fontStyle: 'italic' }}>
+                0
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {tecladoAbierto && (
@@ -1397,7 +2139,16 @@ const EJEMPLOS_FUNCIONES = [
   { nombre: 'Trigonométrica', tex: '\\operatorname{sen}(x) + \\frac{1}{2}\\cos(2x)', expr: 'sen(x) + 0.5*cos(2*x)' },
   { nombre: 'Gaussiana', tex: '4e^{-0.5x^2}', expr: '4 * exp(-0.5 * x^2)' },
   { nombre: 'Logarítmica', tex: '\\ln(x + 3)', expr: 'ln(x + 3)' },
-  { nombre: 'Sinc', tex: '\\frac{\\operatorname{sen}(x)}{x}', expr: 'sen(x) / x' },
+  {
+    nombre: 'A trozos',
+    tex: '\\begin{cases} x+2, & x<0 \\\\ x^2-1, & x\\ge 0 \\end{cases}',
+    piecewise: {
+      cantidad: 2,
+      exprs: ['x + 2', 'x^2 - 1', '3'],
+      cortes: [0, 2],
+      cerradosIzq: [false, false],
+    },
+  },
 ]
 
 const HERRAMIENTAS = [
@@ -1421,8 +2172,21 @@ const estiloTarjetaPanel = (color) => ({
   overflow: 'hidden',
 })
 
+const MAX_RIEMANN_N = 200
+
 export default function Calculus1D() {
   const [expr, setExpr] = useEstadoPersistente('calc-expr', 'x^3 - 3*x')
+  const [modoTramos, setModoTramos] = useEstadoPersistente('calc-modo-tramos', false)
+  const [tramosConfig, setTramosConfig] = useEstadoPersistente('calc-tramos-cfg', {
+    cantidad: 2,
+    exprs: ['x + 2', 'x^2 - 1', '3'],
+    cortes: [0, 2],
+    cerradosIzq: [false, false],
+  })
+  const [gActiva, setGActiva] = useEstadoPersistente('calc-g-activa', false)
+  const [exprG, setExprG] = useEstadoPersistente('calc-expr-g', 'x')
+
+  const [versionExpr, setVersionExpr] = useState(0)
   const [ejes, setEjes] = useEstadoPersistente('calc-ejes', {
     x: { min: -10, max: 10 },
     y: { min: -10, max: 10 },
@@ -1441,7 +2205,6 @@ export default function Calculus1D() {
     taylor: false,
   })
 
-  // Viewport en tiempo real (pan + zoom) para que toda la curva visible se analice sin cortes
   const [liveViewport, setLiveViewport] = useState([
     ejes.x.min,
     ejes.x.max,
@@ -1450,158 +2213,341 @@ export default function Calculus1D() {
   ])
   const [liveXMin, liveXMax, liveYMin, liveYMax] = liveViewport
 
-  const ultimaValidaRef = useRef(null)
   const [puntoSeleccionadoId, setPuntoSeleccionadoId] = useState(null)
   const boundsRef = useRef({
     x: [ejes.x.min, ejes.x.max],
     y: [ejes.y.min, ejes.y.max],
   })
 
-  // Controles de herramientas
-  const [x0, setX0] = useState(1)
-  const [limA, setLimA] = useState(2)
-  const [limDelta, setLimDelta] = useState(0.6)
-  const [verAsintotasGrafico, setVerAsintotasGrafico] = useState(true)
-  const [verF1, setVerF1] = useState(false)
-  const [verF2, setVerF2] = useState(false)
-  const [intA, setIntA] = useState(-1)
-  const [intB, setIntB] = useState(2)
-  const [riemannN, setRiemannN] = useState(24)
-  const [riemannTipo, setRiemannTipo] = useState('medio')
-  const [taylorC, setTaylorC] = useState(0)
-  const [taylorGrado, setTaylorGrado] = useState(3)
+  // Controles persistentes de herramientas
+  const [x0, setX0] = useEstadoPersistente('calc-x0', 1)
+  const [limA, setLimA] = useEstadoPersistente('calc-limA', 2)
+  const [limDelta, setLimDelta] = useEstadoPersistente('calc-limDelta', 0.6)
+  const [verAsintotasGrafico, setVerAsintotasGrafico] = useEstadoPersistente('calc-verAsint', true)
+  const [verNormal, setVerNormal] = useEstadoPersistente('calc-verNormal', true)
+  const [verF1, setVerF1] = useEstadoPersistente('calc-verF1', false)
+  const [verF2, setVerF2] = useEstadoPersistente('calc-verF2', false)
+  const [intA, setIntA] = useEstadoPersistente('calc-intA', -1)
+  const [intB, setIntB] = useEstadoPersistente('calc-intB', 2)
+  const [riemannN, setRiemannN] = useEstadoPersistente('calc-riemannN', 24)
+  const [riemannTipo, setRiemannTipo] = useEstadoPersistente('calc-riemannTipo', 'medio')
+  const [riemannModo, setRiemannModo] = useEstadoPersistente('calc-riemannModo', 'eje')
+  const [taylorC, setTaylorC] = useEstadoPersistente('calc-taylorC', 0)
+  const [taylorGrado, setTaylorGrado] = useEstadoPersistente('calc-taylorGrado', 3)
 
   const toggleHerramienta = (id) => {
     setActivas((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
-  const { analisisExpr, estadoCompilacion } = useMemo(() => {
-    const limpia = normalizarExpresion(expr.trim())
-    if (!limpia) {
-      return {
-        analisisExpr: ultimaValidaRef.current ?? { error: true },
-        estadoCompilacion: 'vacia',
-      }
-    }
+  // Compilación de f(x) única
+  const compilado = useMemo(() => compilarExpresion(expr), [expr])
+  const [ultimaValida, setUltimaValida] = useState(null)
+  if (compilado.resultado && compilado.resultado !== ultimaValida) {
+    setUltimaValida(compilado.resultado)
+  }
+  const analisisUnica = compilado.resultado ?? ultimaValida ?? SIN_ANALISIS
 
-    try {
-      const nodo = parse(limpia)
-      const comp = nodo.compile()
-      comp.evaluate({ x: 1.2345 })
+  // Compilación de los 3 posibles tramos de f(x)
+  const compTramo0 = useMemo(() => compilarExpresion(tramosConfig.exprs[0]), [tramosConfig.exprs])
+  const compTramo1 = useMemo(() => compilarExpresion(tramosConfig.exprs[1]), [tramosConfig.exprs])
+  const compTramo2 = useMemo(() => compilarExpresion(tramosConfig.exprs[2]), [tramosConfig.exprs])
+  const [ultimosTramos, setUltimosTramos] = useState([null, null, null])
+  if (
+    (compTramo0.resultado && compTramo0.resultado !== ultimosTramos[0]) ||
+    (compTramo1.resultado && compTramo1.resultado !== ultimosTramos[1]) ||
+    (compTramo2.resultado && compTramo2.resultado !== ultimosTramos[2])
+  ) {
+    setUltimosTramos([
+      compTramo0.resultado ?? ultimosTramos[0],
+      compTramo1.resultado ?? ultimosTramos[1],
+      compTramo2.resultado ?? ultimosTramos[2],
+    ])
+  }
+  const analisisTramos = useMemo(
+    () => [
+      compTramo0.resultado ?? ultimosTramos[0] ?? SIN_ANALISIS,
+      compTramo1.resultado ?? ultimosTramos[1] ?? SIN_ANALISIS,
+      compTramo2.resultado ?? ultimosTramos[2] ?? SIN_ANALISIS,
+    ],
+    [compTramo0.resultado, compTramo1.resultado, compTramo2.resultado, ultimosTramos]
+  )
 
-      let compD1 = null
-      let texD1 = ''
-      let compD2 = null
-      let texD2 = ''
+  // Compilación de g(x)
+  const compiladoG = useMemo(() => compilarExpresion(exprG), [exprG])
+  const [ultimaValidaG, setUltimaValidaG] = useState(null)
+  if (compiladoG.resultado && compiladoG.resultado !== ultimaValidaG) {
+    setUltimaValidaG(compiladoG.resultado)
+  }
+  const analisisG = compiladoG.resultado ?? ultimaValidaG ?? SIN_ANALISIS
 
-      try {
-        const nodoD1 = derivative(nodo, 'x')
-        compD1 = nodoD1.compile()
-        texD1 = nodoD1.toTex()
+  const estadoCompilacion = modoTramos
+    ? compTramo0.estado === 'incompleta' ||
+      compTramo1.estado === 'incompleta' ||
+      (tramosConfig.cantidad === 3 && compTramo2.estado === 'incompleta')
+      ? 'incompleta'
+      : 'valida'
+    : compilado.estado
 
-        const nodoD2 = derivative(nodoD1, 'x')
-        compD2 = nodoD2.compile()
-        texD2 = nodoD2.toTex()
-      } catch {
-        // Fallback numérico automático
-      }
+  const analisisExpr = modoTramos ? analisisTramos[0] : analisisUnica
 
-      const resultado = {
-        error: false,
-        comp,
-        compD1,
-        texD1,
-        compD2,
-        texD2,
-      }
-      ultimaValidaRef.current = resultado
-      return { analisisExpr: resultado, estadoCompilacion: 'valida' }
-    } catch {
-      return {
-        analisisExpr: ultimaValidaRef.current ?? { error: true },
-        estadoCompilacion: 'incompleta',
-      }
-    }
-  }, [expr])
+  // Dominio fijo de análisis: no cambia al arrastrar o hacer zoom en el gráfico
+  const analXMin = Math.min(ejes.x.min, -50)
+  const analXMax = Math.max(ejes.x.max, 50)
 
-  // Límite vertical dinámico ligado al zoom real actual (evita que la curva desaparezca al alejar)
   const liveYSpan = Math.max(10, liveYMax - liveYMin)
-  const limiteVertical = liveYSpan * 12
+  const limiteVertical = Math.max(liveYSpan * 30, 1200)
 
-  const evalF = (x) => {
-    if (analisisExpr.error) return NaN
-    try {
-      const res = analisisExpr.comp.evaluate({ x })
-      if (typeof res !== 'number') return NaN
-      if (!Number.isFinite(res) || Math.abs(res) > limiteVertical) return NaN
-      return res
-    } catch {
-      return NaN
-    }
+  const obtenerIndiceTramo = (x) => {
+    const { cantidad, cortes, cerradosIzq } = tramosConfig
+    const enTramo0 = cerradosIzq[0] ? x <= cortes[0] : x < cortes[0]
+    if (enTramo0) return 0
+    if (cantidad === 2) return 1
+    const enTramo1 = cerradosIzq[1] ? x <= cortes[1] : x < cortes[1]
+    return enTramo1 ? 1 : 2
   }
 
+  // Evaluación pura de f(x) para análisis
   const evalFRaw = (x) => {
-    if (analisisExpr.error) return NaN
+    if (!modoTramos) {
+      if (analisisUnica.error) return NaN
+      try {
+        const res = analisisUnica.comp.evaluate({ x })
+        return typeof res === 'number' ? res : NaN
+      } catch {
+        return NaN
+      }
+    }
+    const idx = obtenerIndiceTramo(x)
+    const pieza = analisisTramos[idx]
+    if (!pieza || pieza.error) return NaN
     try {
-      const res = analisisExpr.comp.evaluate({ x })
+      const res = pieza.comp.evaluate({ x })
       return typeof res === 'number' ? res : NaN
     } catch {
       return NaN
     }
   }
 
-  const evalD1 = (x) => {
-    if (analisisExpr.error) return NaN
-    if (analisisExpr.compD1) {
+  const evalPieza = (pieza, x) => {
+    if (!pieza || pieza.error) return NaN
+    try {
+      const res = pieza.comp.evaluate({ x })
+      return typeof res === 'number' ? res : NaN
+    } catch {
+      return NaN
+    }
+  }
+
+  const evalD1DePieza = (pieza, x) => {
+    if (!pieza || pieza.error) return NaN
+    if (pieza.compD1) {
       try {
-        const res = analisisExpr.compD1.evaluate({ x })
-        if (typeof res !== 'number') return NaN
-        return Number.isFinite(res) && Math.abs(res) <= limiteVertical ? res : NaN
+        const res = pieza.compD1.evaluate({ x })
+        return typeof res === 'number' && Number.isFinite(res) ? res : NaN
       } catch {
         return NaN
       }
     }
     const h = 1e-6
-    const y = (evalFRaw(x + h) - evalFRaw(x - h)) / (2 * h)
-    return Number.isFinite(y) && Math.abs(y) <= limiteVertical ? y : NaN
+    const y = (evalPieza(pieza, x + h) - evalPieza(pieza, x - h)) / (2 * h)
+    return Number.isFinite(y) ? y : NaN
   }
 
-  const evalD2 = (x) => {
-    if (analisisExpr.error) return NaN
-    if (analisisExpr.compD2) {
+  const evalD2DePieza = (pieza, x) => {
+    if (!pieza || pieza.error) return NaN
+    if (pieza.compD2) {
       try {
-        const res = analisisExpr.compD2.evaluate({ x })
-        if (typeof res !== 'number') return NaN
-        return Number.isFinite(res) && Math.abs(res) <= limiteVertical ? res : NaN
+        const res = pieza.compD2.evaluate({ x })
+        return typeof res === 'number' && Number.isFinite(res) ? res : NaN
       } catch {
         return NaN
       }
     }
     const h = 1e-5
-    const y = (evalFRaw(x + h) - 2 * evalFRaw(x) + evalFRaw(x - h)) / (h * h)
-    return Number.isFinite(y) && Math.abs(y) <= limiteVertical ? y : NaN
+    const y =
+      (evalPieza(pieza, x + h) -
+        2 * evalPieza(pieza, x) +
+        evalPieza(pieza, x - h)) /
+      (h * h)
+    return Number.isFinite(y) ? y : NaN
   }
 
-  // Detecta polos verticales siempre en la ventana visible para que Plot.OfX jamás una +∞ con -∞
+  const evalD1Raw = (x) => {
+    if (!modoTramos) return evalD1DePieza(analisisUnica, x)
+    const cortesActivos = tramosConfig.cortes.slice(0, tramosConfig.cantidad - 1)
+    for (const c of cortesActivos) {
+      if (Math.abs(x - c) < 1e-7) {
+        const yIzq = evalFRaw(c - 1e-7)
+        const yDer = evalFRaw(c + 1e-7)
+        if (!Number.isFinite(yIzq) || !Number.isFinite(yDer) || Math.abs(yIzq - yDer) > 1e-4) {
+          return NaN
+        }
+        const dIzq = evalD1DePieza(analisisTramos[obtenerIndiceTramo(c - 1e-5)], c - 1e-6)
+        const dDer = evalD1DePieza(analisisTramos[obtenerIndiceTramo(c + 1e-5)], c + 1e-6)
+        if (!Number.isFinite(dIzq) || !Number.isFinite(dDer) || Math.abs(dIzq - dDer) > 1e-3) {
+          return NaN
+        }
+        return (dIzq + dDer) / 2
+      }
+    }
+    return evalD1DePieza(analisisTramos[obtenerIndiceTramo(x)], x)
+  }
+
+  const evalD2Raw = (x) => {
+    if (!modoTramos) return evalD2DePieza(analisisUnica, x)
+    const cortesActivos = tramosConfig.cortes.slice(0, tramosConfig.cantidad - 1)
+    if (cortesActivos.some((c) => Math.abs(x - c) < 1e-6)) return NaN
+    return evalD2DePieza(analisisTramos[obtenerIndiceTramo(x)], x)
+  }
+
+  // Evaluación pura de g(x)
+  const evalGRaw = (x) => {
+    if (!gActiva || analisisG.error) return NaN
+    try {
+      const res = analisisG.comp.evaluate({ x })
+      return typeof res === 'number' ? res : NaN
+    } catch {
+      return NaN
+    }
+  }
+
+  // Evaluaciones recortadas al borde visible solo para trazar curvas sin que Mafs corte ramas
+  const evalFGrafico = (x) => {
+    const res = evalFRaw(x)
+    if (!Number.isFinite(res)) {
+      return Number.isNaN(res) ? NaN : res > 0 ? limiteVertical : -limiteVertical
+    }
+    if (Math.abs(res) > limiteVertical) {
+      return res > 0 ? limiteVertical : -limiteVertical
+    }
+    return res
+  }
+
+  const evalGGrafico = (x) => {
+    const res = evalGRaw(x)
+    if (!Number.isFinite(res)) {
+      return Number.isNaN(res) ? NaN : res > 0 ? limiteVertical : -limiteVertical
+    }
+    if (Math.abs(res) > limiteVertical) {
+      return res > 0 ? limiteVertical : -limiteVertical
+    }
+    return res
+  }
+
+  const evalD1Grafico = (x) => {
+    const res = evalD1Raw(x)
+    if (!Number.isFinite(res)) return NaN
+    if (Math.abs(res) > limiteVertical) {
+      return res > 0 ? limiteVertical : -limiteVertical
+    }
+    return res
+  }
+
+  const evalD2Grafico = (x) => {
+    const res = evalD2Raw(x)
+    if (!Number.isFinite(res)) return NaN
+    if (Math.abs(res) > limiteVertical) {
+      return res > 0 ? limiteVertical : -limiteVertical
+    }
+    return res
+  }
+
+  const evalF = (x) => {
+    const res = evalFRaw(x)
+    if (!Number.isFinite(res) || Math.abs(res) > limiteVertical) return NaN
+    return res
+  }
+
+  const evalG = (x) => {
+    const res = evalGRaw(x)
+    if (!Number.isFinite(res) || Math.abs(res) > limiteVertical) return NaN
+    return res
+  }
+
+  const cortesTramosActivos = useMemo(
+    () =>
+      modoTramos
+        ? tramosConfig.cortes.slice(0, tramosConfig.cantidad - 1).sort((a, b) => a - b)
+        : [],
+    [modoTramos, tramosConfig.cortes, tramosConfig.cantidad]
+  )
+
+  // Puntos de salto en funciones a trozos para dibujar círculos llenos/huecos
+  const saltosTramos = useMemo(() => {
+    if (!modoTramos) return []
+    const lista = []
+    const { cantidad, cortes, cerradosIzq } = tramosConfig
+
+    for (let i = 0; i < cantidad - 1; i++) {
+      const c = cortes[i]
+      const yIzq = evalPieza(analisisTramos[i], c)
+      const yDer = evalPieza(analisisTramos[i + 1], c)
+      const cerradoIzq = cerradosIzq[i]
+
+      if (Number.isFinite(yIzq) && Number.isFinite(yDer) && Math.abs(yIzq - yDer) > 1e-4) {
+        lista.push({
+          x: c,
+          yCerrado: cerradoIzq ? yIzq : yDer,
+          yAbierto: cerradoIzq ? yDer : yIzq,
+        })
+      }
+    }
+    return lista
+  }, [modoTramos, tramosConfig, analisisTramos])
+
+  // Asíntotas fijas para los paneles
   const asintotas = useMemo(() => {
-    if (analisisExpr.error) {
+    if (analisisExpr.error && !modoTramos) {
       return { verticales: [], horizontales: [], oblicuas: [] }
     }
-    return detectarAsintotas(evalFRaw, liveXMin, liveXMax)
-  }, [analisisExpr, liveXMin, liveXMax])
+    const res = detectarAsintotas(evalFRaw, analXMin, analXMax)
+    // Filtrar falsos positivos en cortes de tramos
+    res.verticales = res.verticales.filter(
+      (v) => !cortesTramosActivos.some((c) => Math.abs(v - c) < 1e-3)
+    )
+    return res
+  }, [analisisExpr, modoTramos, tramosConfig, analisisTramos, analXMin, analXMax, cortesTramosActivos])
 
-  // Sub-intervalos continuos separados por las asíntotas verticales (elimina líneas azules verticales falsas)
+  const asintotasG = useMemo(() => {
+    if (!gActiva || analisisG.error) {
+      return { verticales: [], horizontales: [], oblicuas: [] }
+    }
+    return detectarAsintotas(evalGRaw, analXMin, analXMax)
+  }, [gActiva, analisisG, analXMin, analXMax])
+
+  // Asíntotas en todo el rango visible + análisis (solo para cortar ramas al dibujar)
+  const verticalesGrafico = useMemo(() => {
+    if (analisisExpr.error && !modoTramos) return []
+    const rMin = Math.min(analXMin, liveXMin)
+    const rMax = Math.max(analXMax, liveXMax)
+    if (rMin === analXMin && rMax === analXMax) return asintotas.verticales
+    return detectarAsintotas(evalFRaw, rMin, rMax).verticales.filter(
+      (v) => !cortesTramosActivos.some((c) => Math.abs(v - c) < 1e-3)
+    )
+  }, [analisisExpr, modoTramos, analXMin, analXMax, liveXMin, liveXMax, asintotas.verticales, cortesTramosActivos])
+
+  const verticalesGraficoG = useMemo(() => {
+    if (!gActiva || analisisG.error) return []
+    const rMin = Math.min(analXMin, liveXMin)
+    const rMax = Math.max(analXMax, liveXMax)
+    if (rMin === analXMin && rMax === analXMax) return asintotasG.verticales
+    return detectarAsintotas(evalGRaw, rMin, rMax).verticales
+  }, [gActiva, analisisG, analXMin, analXMax, liveXMin, liveXMax, asintotasG.verticales])
+
   const ramasContinuas = useMemo(() => {
-    const polos = asintotas.verticales
-      .filter((v) => v > liveXMin && v < liveXMax)
+    const rMin = Math.min(analXMin, liveXMin)
+    const rMax = Math.max(analXMax, liveXMax)
+    const rupturas = [...verticalesGrafico, ...cortesTramosActivos]
+      .filter((v) => v > rMin && v < rMax)
       .sort((a, b) => a - b)
+      .filter((v, idx, arr) => idx === 0 || Math.abs(v - arr[idx - 1]) > 1e-5)
 
-    if (polos.length === 0) {
-      return [[liveXMin, liveXMax]]
+    if (rupturas.length === 0) {
+      return [[rMin, rMax]]
     }
 
-    const eps = Math.max((liveXMax - liveXMin) * 1e-4, 1e-5)
-    const cortes = [liveXMin, ...polos, liveXMax]
+    const eps = Math.max((liveXMax - liveXMin) * 1e-5, 1e-6)
+    const cortes = [rMin, ...rupturas, rMax]
     const ramas = []
 
     for (let i = 0; i < cortes.length - 1; i++) {
@@ -1610,85 +2556,209 @@ export default function Calculus1D() {
       if (b > a) ramas.push([a, b])
     }
     return ramas
-  }, [asintotas.verticales, liveXMin, liveXMax])
+  }, [verticalesGrafico, cortesTramosActivos, analXMin, analXMax, liveXMin, liveXMax])
+
+  const ramasContinuasG = useMemo(() => {
+    if (!gActiva || analisisG.error) return []
+    const rMin = Math.min(analXMin, liveXMin)
+    const rMax = Math.max(analXMax, liveXMax)
+    const polos = verticalesGraficoG
+      .filter((v) => v > rMin && v < rMax)
+      .sort((a, b) => a - b)
+
+    if (polos.length === 0) {
+      return [[rMin, rMax]]
+    }
+
+    const eps = Math.max((liveXMax - liveXMin) * 1e-5, 1e-6)
+    const cortes = [rMin, ...polos, rMax]
+    const ramas = []
+
+    for (let i = 0; i < cortes.length - 1; i++) {
+      const a = i === 0 ? cortes[i] : cortes[i] + eps
+      const b = i === cortes.length - 2 ? cortes[i + 1] : cortes[i + 1] - eps
+      if (b > a) ramas.push([a, b])
+    }
+    return ramas
+  }, [gActiva, analisisG, verticalesGraficoG, analXMin, analXMax, liveXMin, liveXMax])
 
   const raices = useMemo(() => {
-    if (!activas.punto || analisisExpr.error) return []
-    return encontrarCeros(evalFRaw, liveXMin, liveXMax, 550)
-  }, [activas.punto, analisisExpr, liveXMin, liveXMax])
+    if (!activas.punto || (analisisExpr.error && !modoTramos)) return []
+    const encontradas = encontrarCeros(evalFRaw, analXMin, analXMax, 1200, asintotas.verticales)
+    // Incluir también raíces exactas que caigan justo en un corte de tramo
+    for (const c of cortesTramosActivos) {
+      const yc = evalFRaw(c)
+      if (Number.isFinite(yc) && Math.abs(yc) < 1e-9) {
+        if (!encontradas.some((r) => Math.abs(r - c) < 1e-4)) {
+          encontradas.push(c)
+        }
+      }
+    }
+    return encontradas.sort((a, b) => a - b)
+  }, [activas.punto, analisisExpr, modoTramos, tramosConfig, analisisTramos, analXMin, analXMax, asintotas.verticales, cortesTramosActivos])
+
+  // Intersecciones f(x) = g(x)
+  const intersecciones = useMemo(() => {
+    if (!gActiva || analisisG.error || (analisisExpr.error && !modoTramos)) return []
+    const polosTodos = [...asintotas.verticales, ...asintotasG.verticales]
+    const xs = encontrarCeros(
+      (x) => evalFRaw(x) - evalGRaw(x),
+      analXMin,
+      analXMax,
+      1200,
+      polosTodos
+    )
+    return xs
+      .map((x) => {
+        const yf = evalFRaw(x)
+        const yg = evalGRaw(x)
+        if (!Number.isFinite(yf) || !Number.isFinite(yg) || Math.abs(yf - yg) > 1e-3) {
+          return null
+        }
+        return [x, (yf + yg) / 2]
+      })
+      .filter(Boolean)
+  }, [gActiva, analisisG, analisisExpr, modoTramos, tramosConfig, analisisTramos, analXMin, analXMax, asintotas.verticales, asintotasG.verticales])
 
   const infoLimite = useMemo(() => {
-    if (!activas.limites || analisisExpr.error) return null
+    if (!activas.limites || (analisisExpr.error && !modoTramos)) return null
     return analizarLimite(evalFRaw, limA)
-  }, [activas.limites, analisisExpr, limA])
+  }, [activas.limites, analisisExpr, modoTramos, tramosConfig, analisisTramos, limA])
 
   const extremos = useMemo(() => {
     const necesita = activas.extremos || activas.monotonia || activas.concavidad
-    if (!necesita || analisisExpr.error) {
+    if (!necesita || (analisisExpr.error && !modoTramos)) {
       return { maximos: [], minimos: [], inflexiones: [], criticos: [] }
     }
-    const criticos = encontrarCeros(evalD1, liveXMin, liveXMax, 550)
+    const excluir = [...asintotas.verticales, ...cortesTramosActivos]
+    const criticos = encontrarCeros(evalD1Raw, analXMin, analXMax, 1200, excluir)
     const maximos = []
     const minimos = []
 
     for (const xc of criticos) {
       const yc = evalFRaw(xc)
-      const d2 = evalD2(xc)
+      const d2 = evalD2Raw(xc)
       if (!Number.isFinite(yc) || !Number.isFinite(d2)) continue
       if (d2 < -1e-4) maximos.push([xc, yc])
       else if (d2 > 1e-4) minimos.push([xc, yc])
     }
 
-    const candInf = encontrarCeros(evalD2, liveXMin, liveXMax, 550)
+    // Detectar también extremos en vértices continuos de funciones a trozos
+    for (const c of cortesTramosActivos) {
+      const yc = evalFRaw(c)
+      const yIzq = evalFRaw(c - 1e-4)
+      const yDer = evalFRaw(c + 1e-4)
+      if (!Number.isFinite(yc) || !Number.isFinite(yIzq) || !Number.isFinite(yDer)) continue
+      if (Math.abs(yc - yIzq) < 0.05 && Math.abs(yc - yDer) < 0.05) {
+        if (yc > yIzq && yc > yDer && !maximos.some(([x]) => Math.abs(x - c) < 1e-3)) {
+          maximos.push([c, yc])
+        } else if (yc < yIzq && yc < yDer && !minimos.some(([x]) => Math.abs(x - c) < 1e-3)) {
+          minimos.push([c, yc])
+        }
+      }
+    }
+
+    const candInf = encontrarCeros(evalD2Raw, analXMin, analXMax, 1200, excluir)
     const inflexiones = []
-    const h = (liveXMax - liveXMin) * 1e-3
+    const h = 1e-3
     for (const xi of candInf) {
       const yi = evalFRaw(xi)
-      const izq = evalD2(xi - h)
-      const der = evalD2(xi + h)
+      const izq = evalD2Raw(xi - h)
+      const der = evalD2Raw(xi + h)
       if (Number.isFinite(yi) && Number.isFinite(izq) && Number.isFinite(der) && izq * der < 0) {
         inflexiones.push([xi, yi])
       }
     }
 
-    return { maximos, minimos, inflexiones, criticos }
+    return {
+      maximos: maximos.sort((a, b) => a[0] - b[0]),
+      minimos: minimos.sort((a, b) => a[0] - b[0]),
+      inflexiones,
+      criticos,
+    }
   }, [
     activas.extremos,
     activas.monotonia,
     activas.concavidad,
     analisisExpr,
-    liveXMin,
-    liveXMax,
+    modoTramos,
+    tramosConfig,
+    analisisTramos,
+    analXMin,
+    analXMax,
+    asintotas.verticales,
+    cortesTramosActivos,
   ])
 
   const dominioImagenDatos = useMemo(() => {
-    if (!activas.dominioImagen || analisisExpr.error) return null
+    if (!activas.dominioImagen || (analisisExpr.error && !modoTramos)) return null
     return analizarDominioEImagen(
       evalFRaw,
-      liveXMin,
-      liveXMax,
+      analXMin,
+      analXMax,
       asintotas.verticales,
-      asintotas.horizontales
+      asintotas.horizontales,
+      cortesTramosActivos
     )
   }, [
     activas.dominioImagen,
     analisisExpr,
-    liveXMin,
-    liveXMax,
+    modoTramos,
+    tramosConfig,
+    analisisTramos,
+    analXMin,
+    analXMax,
     asintotas,
+    cortesTramosActivos,
   ])
 
+  const evaluarSignoEnSubintervalo = (evalDerivRaw, a, b) => {
+    const esBordeIzq = Math.abs(a - analXMin) < 1e-4
+    const esBordeDer = Math.abs(b - analXMax) < 1e-4
+    const ancho = b - a
+    const candidatos = []
+
+    if (esBordeIzq && esBordeDer) {
+      candidatos.push(0, (a + b) / 2)
+    } else if (esBordeIzq) {
+      candidatos.push(
+        b - Math.min(1, ancho * 0.25),
+        b - Math.min(0.1, ancho * 0.05),
+        (a + b) / 2
+      )
+    } else if (esBordeDer) {
+      candidatos.push(
+        a + Math.min(1, ancho * 0.25),
+        a + Math.min(0.1, ancho * 0.05),
+        (a + b) / 2
+      )
+    } else {
+      candidatos.push((a + b) / 2, a + ancho * 0.25, a + ancho * 0.75)
+    }
+
+    for (const xp of candidatos) {
+      if (xp <= a || xp >= b) continue
+      const y = evalFRaw(xp)
+      const d = evalDerivRaw(xp)
+      if (Number.isFinite(y) && Number.isFinite(d) && Math.abs(d) > 1e-6) {
+        return d
+      }
+    }
+    return NaN
+  }
+
   const monotoniaDatos = useMemo(() => {
-    if (!activas.monotonia || analisisExpr.error) {
+    if (!activas.monotonia || (analisisExpr.error && !modoTramos)) {
       return { creciente: [], decreciente: [] }
     }
+    const rupturasTotales = [...asintotas.verticales, ...cortesTramosActivos]
     const cortes = [
-      liveXMin,
+      analXMin,
       ...extremos.criticos,
-      ...asintotas.verticales,
-      liveXMax,
+      ...rupturasTotales,
+      analXMax,
     ]
-      .filter((x) => x >= liveXMin && x <= liveXMax)
+      .filter((x) => x >= analXMin && x <= analXMax)
       .sort((a, b) => a - b)
 
     const unicos = cortes.filter(
@@ -1701,26 +2771,24 @@ export default function Calculus1D() {
     for (let i = 0; i < unicos.length - 1; i++) {
       const a = unicos[i]
       const b = unicos[i + 1]
-      const mid = (a + b) / 2
-      const yMid = evalFRaw(mid)
-      const d1Mid = evalD1(mid)
-      if (!Number.isFinite(yMid) || !Number.isFinite(d1Mid)) continue
+      const d1 = evaluarSignoEnSubintervalo(evalD1Raw, a, b)
+      if (!Number.isFinite(d1)) continue
 
-      if (d1Mid > 1e-5) {
+      if (d1 > 1e-5) {
         if (
           creciente.length > 0 &&
           Math.abs(creciente[creciente.length - 1][1] - a) < 1e-4 &&
-          !asintotas.verticales.some((v) => Math.abs(v - a) < 1e-3)
+          !rupturasTotales.some((v) => Math.abs(v - a) < 1e-3)
         ) {
           creciente[creciente.length - 1][1] = b
         } else {
           creciente.push([a, b])
         }
-      } else if (d1Mid < -1e-5) {
+      } else if (d1 < -1e-5) {
         if (
           decreciente.length > 0 &&
           Math.abs(decreciente[decreciente.length - 1][1] - a) < 1e-4 &&
-          !asintotas.verticales.some((v) => Math.abs(v - a) < 1e-3)
+          !rupturasTotales.some((v) => Math.abs(v - a) < 1e-3)
         ) {
           decreciente[decreciente.length - 1][1] = b
         } else {
@@ -1730,19 +2798,20 @@ export default function Calculus1D() {
     }
 
     return { creciente, decreciente }
-  }, [activas.monotonia, analisisExpr, extremos, asintotas, liveXMin, liveXMax])
+  }, [activas.monotonia, analisisExpr, modoTramos, tramosConfig, analisisTramos, extremos, asintotas, cortesTramosActivos, analXMin, analXMax])
 
   const concavidadDatos = useMemo(() => {
-    if (!activas.concavidad || analisisExpr.error) {
+    if (!activas.concavidad || (analisisExpr.error && !modoTramos)) {
       return { haciaArriba: [], haciaAbajo: [] }
     }
+    const rupturasTotales = [...asintotas.verticales, ...cortesTramosActivos]
     const cortes = [
-      liveXMin,
+      analXMin,
       ...extremos.inflexiones.map(([x]) => x),
-      ...asintotas.verticales,
-      liveXMax,
+      ...rupturasTotales,
+      analXMax,
     ]
-      .filter((x) => x >= liveXMin && x <= liveXMax)
+      .filter((x) => x >= analXMin && x <= analXMax)
       .sort((a, b) => a - b)
 
     const unicos = cortes.filter(
@@ -1755,26 +2824,24 @@ export default function Calculus1D() {
     for (let i = 0; i < unicos.length - 1; i++) {
       const a = unicos[i]
       const b = unicos[i + 1]
-      const mid = (a + b) / 2
-      const yMid = evalFRaw(mid)
-      const d2Mid = evalD2(mid)
-      if (!Number.isFinite(yMid) || !Number.isFinite(d2Mid)) continue
+      const d2 = evaluarSignoEnSubintervalo(evalD2Raw, a, b)
+      if (!Number.isFinite(d2)) continue
 
-      if (d2Mid > 1e-5) {
+      if (d2 > 1e-5) {
         if (
           haciaArriba.length > 0 &&
           Math.abs(haciaArriba[haciaArriba.length - 1][1] - a) < 1e-4 &&
-          !asintotas.verticales.some((v) => Math.abs(v - a) < 1e-3)
+          !rupturasTotales.some((v) => Math.abs(v - a) < 1e-3)
         ) {
           haciaArriba[haciaArriba.length - 1][1] = b
         } else {
           haciaArriba.push([a, b])
         }
-      } else if (d2Mid < -1e-5) {
+      } else if (d2 < -1e-5) {
         if (
           haciaAbajo.length > 0 &&
           Math.abs(haciaAbajo[haciaAbajo.length - 1][1] - a) < 1e-4 &&
-          !asintotas.verticales.some((v) => Math.abs(v - a) < 1e-3)
+          !rupturasTotales.some((v) => Math.abs(v - a) < 1e-3)
         ) {
           haciaAbajo[haciaAbajo.length - 1][1] = b
         } else {
@@ -1784,54 +2851,50 @@ export default function Calculus1D() {
     }
 
     return { haciaArriba, haciaAbajo }
-  }, [activas.concavidad, analisisExpr, extremos, asintotas, liveXMin, liveXMax])
+  }, [activas.concavidad, analisisExpr, modoTramos, tramosConfig, analisisTramos, extremos, asintotas, cortesTramosActivos, analXMin, analXMax])
 
-  // Límite máximo dinámico de rectángulos para que S_n converja al valor exacto
-  const maxRiemannN = useMemo(() => {
-    const span = Math.max(1, Math.abs(intB - intA))
-    return Math.max(600, Math.min(1500, Math.ceil(span * 60)))
-  }, [intA, intB])
+  const riemannNAjustado = Math.max(1, Math.min(MAX_RIEMANN_N, Math.round(riemannN)))
 
-  const riemannNAjustado = Math.min(riemannN, maxRiemannN)
-
-  // Integrales y rectángulos nativos (<Polygon>) para que se dibujen siempre en coordenadas del plano
   const datosIntegral = useMemo(() => {
-    if (!activas.integrales || analisisExpr.error) return null
+    if (!activas.integrales || (analisisExpr.error && !modoTramos)) return null
     const a = Math.min(intA, intB)
     const b = Math.max(intA, intB)
     const signo = intA <= intB ? 1 : -1
 
     if (Math.abs(b - a) < 1e-9) {
-      return { rectangsVisuales: [], sumaRiemann: 0, integralExacta: 0, areaTotal: 0 }
+      return {
+        rectangsVisuales: [],
+        sumaRiemann: 0,
+        integralExacta: 0,
+        areaTotal: 0,
+        integralDiferencia: 0,
+        areaEntreCurvas: 0,
+        longitudArco: 0,
+      }
     }
 
+    const usarEntreCurvas = gActiva && !analisisG.error && riemannModo === 'entre'
     const N = riemannNAjustado
     const dx = (b - a) / N
     let sumaRiemann = 0
+    const rectangsVisuales = []
 
     for (let i = 0; i < N; i++) {
       const xL = a + i * dx
       const xR = xL + dx
       const xMuestra =
         riemannTipo === 'izq' ? xL : riemannTipo === 'der' ? xR : (xL + xR) / 2
-      const h = evalFRaw(xMuestra)
-      if (Number.isFinite(h) && Math.abs(h) < limiteVertical) {
-        sumaRiemann += h * dx
-      }
-    }
-
-    // Dibuja hasta 320 polígonos nativos en el plano (suficiente para cubrir todo el área sin lag)
-    const nVisual = Math.min(N, 320)
-    const dxVis = (b - a) / nVisual
-    const rectangsVisuales = []
-    for (let i = 0; i < nVisual; i++) {
-      const xL = a + i * dxVis
-      const xR = xL + dxVis
-      const xMuestra =
-        riemannTipo === 'izq' ? xL : riemannTipo === 'der' ? xR : (xL + xR) / 2
-      const h = evalFRaw(xMuestra)
-      if (Number.isFinite(h) && Math.abs(h) < limiteVertical) {
-        rectangsVisuales.push({ xL, xR, h })
+      const hf = evalFRaw(xMuestra)
+      const hg = usarEntreCurvas ? evalGRaw(xMuestra) : 0
+      if (
+        Number.isFinite(hf) &&
+        Math.abs(hf) < limiteVertical &&
+        Number.isFinite(hg) &&
+        Math.abs(hg) < limiteVertical
+      ) {
+        const diff = hf - hg
+        sumaRiemann += diff * dx
+        rectangsVisuales.push({ xL, xR, y0: hg, y1: hf, positivo: diff >= 0 })
       }
     }
 
@@ -1839,13 +2902,44 @@ export default function Calculus1D() {
     const hs = (b - a) / M
     let simp = 0
     let area = 0
+    let simpDiff = 0
+    let areaEntre = 0
+    let simpArco = 0
+    let arcoValido = true
+
+    // Si hay una asíntota vertical dentro de (a, b), la longitud de arco diverge
+    if (asintotas.verticales.some((v) => v > a + 1e-5 && v < b - 1e-5)) {
+      arcoValido = false
+    }
+
     for (let i = 0; i <= M; i++) {
       const x = a + i * hs
       const y = evalFRaw(x)
+      const yg = gActiva && !analisisG.error ? evalGRaw(x) : 0
+      const d1 = evalD1Raw(x)
       const peso = i === 0 || i === M ? 1 : i % 2 === 1 ? 4 : 2
+
       if (Number.isFinite(y) && Math.abs(y) < limiteVertical) {
         simp += peso * y
         area += peso * Math.abs(y)
+        if (Number.isFinite(yg) && Math.abs(yg) < limiteVertical) {
+          simpDiff += peso * (y - yg)
+          areaEntre += peso * Math.abs(y - yg)
+        }
+      }
+
+      if (arcoValido) {
+        if (Number.isFinite(d1) && Math.abs(d1) < 1e6) {
+          simpArco += peso * Math.hypot(1, d1)
+        } else {
+          // Si es un punto de esquina aislado en función a trozos, aproximar lateralmente
+          const dAlt = evalD1Raw(x + 1e-5)
+          if (Number.isFinite(dAlt) && Math.abs(dAlt) < 1e6) {
+            simpArco += peso * Math.hypot(1, dAlt)
+          } else {
+            arcoValido = false
+          }
+        }
       }
     }
 
@@ -1854,49 +2948,64 @@ export default function Calculus1D() {
       sumaRiemann: signo * sumaRiemann,
       integralExacta: signo * ((hs / 3) * simp),
       areaTotal: (hs / 3) * area,
+      integralDiferencia: signo * ((hs / 3) * simpDiff),
+      areaEntreCurvas: (hs / 3) * areaEntre,
+      longitudArco: arcoValido ? (hs / 3) * simpArco : NaN,
     }
   }, [
     activas.integrales,
     analisisExpr,
+    modoTramos,
+    tramosConfig,
+    analisisTramos,
+    gActiva,
+    analisisG,
+    riemannModo,
     intA,
     intB,
     riemannNAjustado,
     riemannTipo,
     limiteVertical,
+    asintotas.verticales,
   ])
 
-  // Taylor hasta grado 20 usando integral de Cauchy en el plano complejo (precisión ~1e-14 incluso en grado 15+)
   const taylorDatos = useMemo(() => {
-    if (!activas.taylor || analisisExpr.error) return null
+    if (!activas.taylor || (analisisExpr.error && !modoTramos)) return null
     const grado = Math.max(0, Math.min(20, Math.round(taylorGrado)))
     const coefs = []
 
-    let usoComplejo = true
+    const piezaActivaTaylor = modoTramos
+      ? analisisTramos[obtenerIndiceTramo(taylorC)]
+      : analisisUnica
+
+    let usoComplejo = !piezaActivaTaylor.error
     const M = 64
     const r = 0.5
     const muestrasComplejas = []
 
-    try {
-      for (let j = 0; j < M; j++) {
-        const theta = (2 * Math.PI * j) / M
-        const z = complex(taylorC + r * Math.cos(theta), r * Math.sin(theta))
-        const fz = analisisExpr.comp.evaluate({ x: z })
-        if (typeof fz === 'number' && Number.isFinite(fz)) {
-          muestrasComplejas.push({ re: fz, im: 0 })
-        } else if (
-          fz &&
-          typeof fz.re === 'number' &&
-          Number.isFinite(fz.re) &&
-          Number.isFinite(fz.im)
-        ) {
-          muestrasComplejas.push({ re: fz.re, im: fz.im })
-        } else {
-          usoComplejo = false
-          break
+    if (usoComplejo) {
+      try {
+        for (let j = 0; j < M; j++) {
+          const theta = (2 * Math.PI * j) / M
+          const z = complex(taylorC + r * Math.cos(theta), r * Math.sin(theta))
+          const fz = piezaActivaTaylor.comp.evaluate({ x: z })
+          if (typeof fz === 'number' && Number.isFinite(fz)) {
+            muestrasComplejas.push({ re: fz, im: 0 })
+          } else if (
+            fz &&
+            typeof fz.re === 'number' &&
+            Number.isFinite(fz.re) &&
+            Number.isFinite(fz.im)
+          ) {
+            muestrasComplejas.push({ re: fz.re, im: fz.im })
+          } else {
+            usoComplejo = false
+            break
+          }
         }
+      } catch {
+        usoComplejo = false
       }
-    } catch {
-      usoComplejo = false
     }
 
     if (usoComplejo && muestrasComplejas.length === M) {
@@ -1920,8 +3029,8 @@ export default function Calculus1D() {
       for (let k = 0; k <= grado; k++) {
         let dk = NaN
         if (k === 0) dk = evalFRaw(taylorC)
-        else if (k === 1) dk = evalD1(taylorC)
-        else if (k === 2) dk = evalD2(taylorC)
+        else if (k === 1) dk = evalD1Raw(taylorC)
+        else if (k === 2) dk = evalD2Raw(taylorC)
         else {
           let suma = 0
           for (let j = 0; j <= k; j++) {
@@ -1948,7 +3057,11 @@ export default function Calculus1D() {
         suma += coefs[k] * pot
         pot *= dx
       }
-      return Math.abs(suma) <= limiteVertical ? suma : NaN
+      if (!Number.isFinite(suma)) return NaN
+      if (Math.abs(suma) > limiteVertical) {
+        return suma > 0 ? limiteVertical : -limiteVertical
+      }
+      return suma
     }
 
     const terminos = []
@@ -1964,9 +3077,10 @@ export default function Calculus1D() {
             ? `(x - ${cFmt})`
             : `(x + ${cFmt})`
 
+      const coef = absA === '1' ? '' : absA
       if (k === 0) terminos.push(`${signo} ${absA}`)
-      else if (k === 1) terminos.push(`${signo} ${absA}${base}`)
-      else terminos.push(`${signo} ${absA}${base}^{${k}}`)
+      else if (k === 1) terminos.push(`${signo} ${coef}${base}`)
+      else terminos.push(`${signo} ${coef}${base}^{${k}}`)
     })
 
     return {
@@ -1974,7 +3088,7 @@ export default function Calculus1D() {
       evalTaylor,
       texPolinomio: terminos.length > 0 ? terminos.join(' ') : '0',
     }
-  }, [activas.taylor, analisisExpr, taylorC, taylorGrado, limiteVertical])
+  }, [activas.taylor, analisisExpr, analisisUnica, modoTramos, tramosConfig, analisisTramos, taylorC, taylorGrado, limiteVertical])
 
   const rangoSliderX = useMemo(() => {
     const maxAbs = Math.max(10, Math.abs(ejes.x.min), Math.abs(ejes.x.max))
@@ -1982,7 +3096,8 @@ export default function Calculus1D() {
   }, [ejes.x])
 
   const y0 = evalF(x0)
-  const mTangente = evalD1(x0)
+  const y0ValRaw = evalFRaw(x0)
+  const mTangenteRaw = evalD1Raw(x0)
 
   const puntosMarcados = useMemo(() => {
     const lista = []
@@ -1994,7 +3109,12 @@ export default function Calculus1D() {
         lista.push({ id: 'eval-x0', x: x0, y: y0, color: '#22c55e' })
       }
     }
-    if (activas.derivadas && Number.isFinite(y0) && Number.isFinite(mTangente)) {
+    if (gActiva) {
+      intersecciones.forEach(([xi, yi], i) => {
+        lista.push({ id: `inter-${i}`, x: xi, y: yi, color: '#e879f9' })
+      })
+    }
+    if (activas.derivadas && Number.isFinite(y0) && Number.isFinite(mTangenteRaw)) {
       if (!lista.some((p) => p.id === 'eval-x0')) {
         lista.push({ id: 'tan-x0', x: x0, y: y0, color: '#22c55e' })
       }
@@ -2032,14 +3152,19 @@ export default function Calculus1D() {
   }, [
     activas,
     raices,
+    gActiva,
+    intersecciones,
     x0,
     y0,
-    mTangente,
+    mTangenteRaw,
     limA,
     limDelta,
     extremos,
     taylorC,
     analisisExpr,
+    modoTramos,
+    tramosConfig,
+    analisisTramos,
   ])
 
   const puntoSeleccionado = useMemo(
@@ -2080,21 +3205,17 @@ export default function Calculus1D() {
   const hayPanelesActivos = HERRAMIENTAS.some((h) => activas[h.id])
 
   const x0Fmt = formatearExacto(x0, { preferirDecimal: true })
-  const y0ValRaw = evalFRaw(x0)
   const y0Fmt = formatearExacto(y0ValRaw)
   const limAFmt = formatearExacto(limA, { preferirDecimal: true })
   const intAFmt = formatearExacto(intA, { preferirDecimal: true })
   const intBFmt = formatearExacto(intB, { preferirDecimal: true })
 
-  // Ecuación de la recta tangente en forma explícita y = mx + b
-  const ecuacionTangenteTex = useMemo(() => {
-    if (!Number.isFinite(y0ValRaw) || !Number.isFinite(mTangente)) return ''
-    const mLimpia = Math.abs(mTangente) < 1e-10 ? 0 : mTangente
-    const bVal = y0ValRaw - mLimpia * x0
+  const formatearRectaTex = (subindice, mVal, bVal) => {
+    const mLimpia = Math.abs(mVal) < 1e-10 ? 0 : mVal
     const bLimpia = Math.abs(bVal) < 1e-10 ? 0 : bVal
 
     if (mLimpia === 0) {
-      return `y_{\\text{tan}} = ${formatearExacto(bLimpia).tex}`
+      return `y_{\\text{${subindice}}} = ${formatearExacto(bLimpia).tex}`
     }
 
     const mTex =
@@ -2105,51 +3226,74 @@ export default function Calculus1D() {
           : `${formatearExacto(mLimpia).tex}x`
 
     if (bLimpia === 0) {
-      return `y_{\\text{tan}} = ${mTex}`
+      return `y_{\\text{${subindice}}} = ${mTex}`
     }
 
     const signoB = bLimpia > 0 ? '+' : '-'
     const absBTex = formatearExacto(Math.abs(bLimpia)).tex
-    return `y_{\\text{tan}} = ${mTex} ${signoB} ${absBTex}`
-  }, [y0ValRaw, mTangente, x0])
+    return `y_{\\text{${subindice}}} = ${mTex} ${signoB} ${absBTex}`
+  }
 
-  // Renderiza tramos coloreados (Monotonía / Concavidad) sin huecos azules en los extremos
+  const ecuacionTangenteTex = useMemo(() => {
+    if (!Number.isFinite(y0ValRaw) || !Number.isFinite(mTangenteRaw)) return ''
+    const bVal = y0ValRaw - mTangenteRaw * x0
+    return formatearRectaTex('tan', mTangenteRaw, bVal)
+  }, [y0ValRaw, mTangenteRaw, x0])
+
+  const ecuacionNormalTex = useMemo(() => {
+    if (!Number.isFinite(y0ValRaw) || !Number.isFinite(mTangenteRaw)) return ''
+    if (Math.abs(mTangenteRaw) < 1e-7) {
+      return `x_{\\text{norm}} = ${x0Fmt.tex}`
+    }
+    const mNorm = -1 / mTangenteRaw
+    const bNorm = y0ValRaw - mNorm * x0
+    return formatearRectaTex('norm', mNorm, bNorm)
+  }, [y0ValRaw, mTangenteRaw, x0, x0Fmt.tex])
+
   const renderTramosColoreados = (intervalos, color, prefix) => {
-    const pad = Math.max((liveXMax - liveXMin) * 0.004, 1e-4)
-    return intervalos.map(([a, b], i) => {
-      const aPolos = asintotas.verticales.some((v) => Math.abs(v - a) < 1e-3)
-      const bPolos = asintotas.verticales.some((v) => Math.abs(v - b) < 1e-3)
-      const ya = !aPolos ? evalF(a) : NaN
-      const yb = !bPolos ? evalF(b) : NaN
-      const yaPad = !aPolos ? evalF(Math.min(b, a + pad)) : NaN
-      const ybPad = !bPolos ? evalF(Math.max(a, b - pad)) : NaN
+    const epsAsintota = Math.max((liveXMax - liveXMin) * 1e-4, 1e-4)
+    const rupturasTodas = [...verticalesGrafico, ...cortesTramosActivos]
+    const subTramos = []
 
-      return (
-        <g key={`${prefix}-${i}`}>
-          <Plot.OfX
-            y={(x) => (x >= a - pad && x <= b + pad ? evalF(x) : NaN)}
-            color={color}
-            weight={4.4}
-          />
-          {Number.isFinite(ya) && Number.isFinite(yaPad) && (
-            <Line.Segment
-              point1={[a, ya]}
-              point2={[Math.min(b, a + pad), yaPad]}
-              color={color}
-              weight={4.4}
-            />
-          )}
-          {Number.isFinite(yb) && Number.isFinite(ybPad) && (
-            <Line.Segment
-              point1={[Math.max(a, b - pad), ybPad]}
-              point2={[b, yb]}
-              color={color}
-              weight={4.4}
-            />
-          )}
-        </g>
-      )
-    })
+    for (const [origA, origB] of intervalos) {
+      let extA = origA
+      let extB = origB
+
+      if (Math.abs(origA - analXMin) < 1e-4 && liveXMin < analXMin) {
+        const hayRupturaIzq = rupturasTodas.some((v) => v >= liveXMin && v <= analXMin)
+        if (!hayRupturaIzq) extA = liveXMin
+      }
+      if (Math.abs(origB - analXMax) < 1e-4 && liveXMax > analXMax) {
+        const hayRupturaDer = rupturasTodas.some((v) => v >= analXMax && v <= liveXMax)
+        if (!hayRupturaDer) extB = liveXMax
+      }
+
+      const rupturasInternas = rupturasTodas
+        .filter((v) => v > extA + 1e-5 && v < extB - 1e-5)
+        .sort((p, q) => p - q)
+      const cortes = [extA, ...rupturasInternas, extB]
+
+      for (let k = 0; k < cortes.length - 1; k++) {
+        let a = cortes[k]
+        let b = cortes[k + 1]
+        const aEsRuptura = rupturasTodas.some((v) => Math.abs(v - a) < 1e-3)
+        const bEsRuptura = rupturasTodas.some((v) => Math.abs(v - b) < 1e-3)
+
+        if (aEsRuptura) a += epsAsintota
+        if (bEsRuptura) b -= epsAsintota
+        if (b > a) subTramos.push([a, b])
+      }
+    }
+
+    return subTramos.map(([a, b], i) => (
+      <Plot.OfX
+        key={`${prefix}-${i}`}
+        domain={[a, b]}
+        y={(x) => (x >= a && x <= b ? evalFGrafico(x) : NaN)}
+        color={color}
+        weight={4.4}
+      />
+    ))
   }
 
   return (
@@ -2188,7 +3332,14 @@ export default function Calculus1D() {
             key={ej.nombre}
             type="button"
             onClick={() => {
-              setExpr(ej.expr)
+              if (ej.piecewise) {
+                setModoTramos(true)
+                setTramosConfig(ej.piecewise)
+              } else {
+                setModoTramos(false)
+                setExpr(ej.expr)
+              }
+              setVersionExpr((v) => v + 1)
               setPuntoSeleccionadoId(null)
             }}
             style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
@@ -2199,14 +3350,33 @@ export default function Calculus1D() {
         ))}
       </div>
 
-      {/* Calculadora física con escritura directa, potencias múltiples y borrado atómico */}
+      {/* Calculadora física */}
       <CalculadoraFuncion
+        modoTramos={modoTramos}
+        onToggleModoTramos={setModoTramos}
         expr={expr}
         onChangeExpr={(nueva) => {
           setExpr(nueva)
           setPuntoSeleccionadoId(null)
         }}
+        tramosConfig={tramosConfig}
+        onChangeTramosConfig={(cfg) => {
+          setTramosConfig(cfg)
+          setPuntoSeleccionadoId(null)
+        }}
+        gActiva={gActiva}
+        onToggleGActiva={(on) => {
+          setGActiva(on)
+          if (!on) setRiemannModo('eje')
+          setPuntoSeleccionadoId(null)
+        }}
+        exprG={exprG}
+        onChangeExprG={(nueva) => {
+          setExprG(nueva)
+          setPuntoSeleccionadoId(null)
+        }}
         estadoCompilacion={estadoCompilacion}
+        version={versionExpr}
       />
 
       {/* Botones tipo píldora para herramientas */}
@@ -2265,7 +3435,7 @@ export default function Calculus1D() {
         {/* Columna izquierda: Gráfico */}
         <div
           style={{
-            flex: '1 1 540px',
+            flex: '1 1 460px',
             minWidth: 0,
             position: 'sticky',
             top: '14px',
@@ -2280,7 +3450,7 @@ export default function Calculus1D() {
             onResetCamara={() => setVistaKey((k) => k + 1)}
           />
 
-          <GraficoErrorBoundary resetKey={expr}>
+          <GraficoErrorBoundary resetKey={`${expr}-${modoTramos}-${exprG}`}>
             <Mafs
               key={vistaKey}
               height={470}
@@ -2301,36 +3471,40 @@ export default function Calculus1D() {
                 onViewportChange={setLiveViewport}
               />
 
-              {/* Rectángulos de Riemann nativos en coordenadas del plano */}
+              {/* Rectángulos de Riemann (respecto al eje X o entre f y g) */}
               {activas.integrales &&
                 datosIntegral?.rectangsVisuales.map((r, i) => (
                   <Polygon
                     key={`riem-${i}`}
                     points={[
-                      [r.xL, 0],
-                      [r.xR, 0],
-                      [r.xR, r.h],
-                      [r.xL, r.h],
+                      [r.xL, r.y0],
+                      [r.xR, r.y0],
+                      [r.xR, r.y1],
+                      [r.xL, r.y1],
                     ]}
-                    color={r.h >= 0 ? '#10b981' : '#ef4444'}
-                    fillOpacity={0.32}
-                    weight={datosIntegral.rectangsVisuales.length > 160 ? 0.5 : 1.2}
+                    color={r.positivo ? '#10b981' : '#ef4444'}
+                    fillOpacity={0.34}
+                    weight={datosIntegral.rectangsVisuales.length > 100 ? 0.35 : 1.2}
                   />
                 ))}
 
               {/* Visualización de Dominio (eje X) e Imagen (eje Y) */}
               {activas.dominioImagen && dominioImagenDatos && (
                 <>
-                  {dominioImagenDatos.intervalosDominio.map((seg, i) => (
-                    <Line.Segment
-                      key={`dom-seg-${i}`}
-                      point1={[seg.a, 0]}
-                      point2={[seg.b, 0]}
-                      color="#06b6d4"
-                      weight={6}
-                      opacity={0.85}
-                    />
-                  ))}
+                  {dominioImagenDatos.intervalosDominio.map((seg, i) => {
+                    const x1 = seg.infIzq ? Math.min(seg.a, liveXMin * 1.5) : seg.a
+                    const x2 = seg.infDer ? Math.max(seg.b, liveXMax * 1.5) : seg.b
+                    return (
+                      <Line.Segment
+                        key={`dom-seg-${i}`}
+                        point1={[x1, 0]}
+                        point2={[x2, 0]}
+                        color="#06b6d4"
+                        weight={6}
+                        opacity={0.85}
+                      />
+                    )
+                  })}
                   {dominioImagenDatos.excluidosX.map((xv, i) => (
                     <g key={`dom-exc-${i}`}>
                       <Line.ThroughPoints
@@ -2396,7 +3570,7 @@ export default function Calculus1D() {
                 </>
               )}
 
-              {/* Asíntotas punteadas en color distinto al de la función (solo si están activadas) */}
+              {/* Asíntotas punteadas */}
               {activas.asintotas && verAsintotasGrafico && (
                 <>
                   {asintotas.verticales.map((xv, i) => (
@@ -2433,11 +3607,11 @@ export default function Calculus1D() {
               )}
 
               {/* Curvas opcionales de f'(x) y f''(x) */}
-              {activas.derivadas && verF1 && !analisisExpr.error && (
-                <Plot.OfX y={evalD1} color="#f97316" weight={1.8} opacity={0.85} />
+              {activas.derivadas && verF1 && (!analisisExpr.error || modoTramos) && (
+                <Plot.OfX y={evalD1Grafico} color="#f97316" weight={1.8} opacity={0.85} />
               )}
-              {activas.derivadas && verF2 && !analisisExpr.error && (
-                <Plot.OfX y={evalD2} color="#a855f7" weight={1.6} opacity={0.8} />
+              {activas.derivadas && verF2 && (!analisisExpr.error || modoTramos) && (
+                <Plot.OfX y={evalD2Grafico} color="#a855f7" weight={1.6} opacity={0.8} />
               )}
 
               {/* Polinomio de Taylor */}
@@ -2450,42 +3624,89 @@ export default function Calculus1D() {
                 />
               )}
 
-              {/* Función principal y = f(x) dividida por ramas continuas (sin líneas verticales falsas en polos) */}
-              {!analisisExpr.error &&
+              {/* Segunda función y = g(x) */}
+              {gActiva &&
+                !analisisG.error &&
+                ramasContinuasG.map(([a, b], idx) => (
+                  <Plot.OfX
+                    key={`rama-g-${idx}`}
+                    domain={[a, b]}
+                    y={(x) => (x >= a && x <= b ? evalGGrafico(x) : NaN)}
+                    color="#fbbf24"
+                    weight={2.4}
+                  />
+                ))}
+
+              {/* Función principal y = f(x) */}
+              {(!analisisExpr.error || modoTramos) &&
                 ramasContinuas.map(([a, b], idx) => (
                   <Plot.OfX
                     key={`rama-${idx}`}
-                    y={(x) => (x >= a && x <= b ? evalF(x) : NaN)}
+                    domain={[a, b]}
+                    y={(x) => (x >= a && x <= b ? evalFGrafico(x) : NaN)}
                     color="#38bdf8"
                     weight={2.8}
                   />
                 ))}
 
-              {/* Resaltado completo sin huecos de Crecimiento / Decrecimiento */}
-              {activas.monotonia && !analisisExpr.error && (
+              {/* Puntos abiertos/cerrados en saltos de funciones a trozos */}
+              {saltosTramos.map((s, idx) => (
+                <g key={`salto-${idx}`}>
+                  <Point x={s.x} y={s.yCerrado} color="#38bdf8" />
+                  <Point x={s.x} y={s.yAbierto} color="#38bdf8" />
+                  <Point x={s.x} y={s.yAbierto} color="#0f172a" />
+                </g>
+              ))}
+
+              {/* Crecimiento / Decrecimiento */}
+              {activas.monotonia && (!analisisExpr.error || modoTramos) && (
                 <>
                   {renderTramosColoreados(monotoniaDatos.creciente, '#22c55e', 'crec')}
                   {renderTramosColoreados(monotoniaDatos.decreciente, '#f97316', 'decr')}
                 </>
               )}
 
-              {/* Resaltado completo sin huecos de Concavidad y Convexidad */}
-              {activas.concavidad && !analisisExpr.error && (
+              {/* Concavidad y Convexidad */}
+              {activas.concavidad && (!analisisExpr.error || modoTramos) && (
                 <>
                   {renderTramosColoreados(concavidadDatos.haciaArriba, '#a855f7', 'conc-up')}
                   {renderTramosColoreados(concavidadDatos.haciaAbajo, '#f43f5e', 'conc-dn')}
                 </>
               )}
 
-              {/* Recta tangente */}
-              {activas.derivadas && Number.isFinite(y0) && Number.isFinite(mTangente) && (
-                <Line.ThroughPoints
-                  point1={[x0, y0]}
-                  point2={[x0 + 1, y0 + mTangente]}
-                  color="#22c55e"
-                  weight={2}
-                />
-              )}
+              {/* Recta tangente y recta normal */}
+              {activas.derivadas &&
+                Number.isFinite(y0) &&
+                Number.isFinite(mTangenteRaw) && (() => {
+                  const normT = Math.hypot(1, mTangenteRaw)
+                  const esHorizontal = Math.abs(mTangenteRaw) < 1e-7
+                  const mNorm = esHorizontal ? 0 : -1 / mTangenteRaw
+                  const normN = esHorizontal ? 1 : Math.hypot(1, mNorm)
+
+                  return (
+                    <>
+                      <Line.ThroughPoints
+                        point1={[x0, y0]}
+                        point2={[x0 + 1 / normT, y0 + mTangenteRaw / normT]}
+                        color="#22c55e"
+                        weight={2.2}
+                      />
+                      {verNormal && (
+                        <Line.ThroughPoints
+                          point1={[x0, y0]}
+                          point2={
+                            esHorizontal
+                              ? [x0, y0 + 1]
+                              : [x0 + 1 / normN, y0 + mNorm / normN]
+                          }
+                          color="#06b6d4"
+                          style="dashed"
+                          weight={2}
+                        />
+                      )}
+                    </>
+                  )
+                })()}
 
               {/* Guías punteadas de (x0, f(x0)) */}
               {activas.punto && Number.isFinite(y0) && (
@@ -2523,7 +3744,7 @@ export default function Calculus1D() {
                 <Point key={p.id} x={p.x} y={p.y} color={p.color} />
               ))}
 
-              {/* Etiqueta exacta flotante al presionar un punto */}
+              {/* Etiqueta exacta flotante */}
               {puntoSeleccionado && (() => {
                 const pxFmt = formatearExacto(puntoSeleccionado.x)
                 const pyFmt = formatearExacto(puntoSeleccionado.y)
@@ -2555,7 +3776,7 @@ export default function Calculus1D() {
         {/* Columna derecha: Paneles seleccionados */}
         <div
           style={{
-            flex: '1 1 380px',
+            flex: '1 1 340px',
             minWidth: 0,
             display: 'flex',
             flexDirection: 'column',
@@ -2577,11 +3798,11 @@ export default function Calculus1D() {
             </div>
           )}
 
-          {/* 1. Punto y Raíces */}
+          {/* 1. Punto, Raíces e Intersecciones */}
           {activas.punto && (
             <div style={estiloTarjetaPanel('#22c55e')}>
               <h3 style={{ marginTop: 0, color: '#22c55e' }}>
-                Evaluación puntual y raíces
+                Evaluación puntual, raíces{gActiva ? ' e intersecciones' : ''}
               </h3>
               <SliderParametro
                 simboloTex="x_0"
@@ -2597,6 +3818,12 @@ export default function Calculus1D() {
                 block
                 tex={`f\\left(${x0Fmt.tex}\\right) = ${y0Fmt.tex}`}
               />
+              {gActiva && Number.isFinite(evalGRaw(x0)) && (
+                <Formula
+                  block
+                  tex={`g\\left(${x0Fmt.tex}\\right) = ${formatearExacto(evalGRaw(x0)).tex}`}
+                />
+              )}
               <div style={{ fontSize: '14px', marginTop: '6px' }}>
                 <strong>Ordenada al origen:</strong>{' '}
                 {Number.isFinite(evalFRaw(0)) ? (
@@ -2606,7 +3833,7 @@ export default function Calculus1D() {
                 )}
               </div>
               <div style={{ fontSize: '14px', marginTop: '8px' }}>
-                <strong>Raíces visibles (clic para resaltar):</strong>{' '}
+                <strong>Raíces de <Formula tex="f(x)" /> (clic para resaltar):</strong>{' '}
                 {raices.length > 0 ? (
                   <span
                     style={{
@@ -2639,17 +3866,62 @@ export default function Calculus1D() {
                     })}
                   </span>
                 ) : (
-                  'Ninguna en el rango visible'
+                  'Ninguna en el dominio analizado'
                 )}
               </div>
+
+              {gActiva && (
+                <div style={{ fontSize: '14px', marginTop: '10px' }}>
+                  <strong style={{ color: '#e879f9' }}>
+                    Intersecciones <Formula tex="f(x) = g(x)" />:
+                  </strong>{' '}
+                  {intersecciones.length > 0 ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        flexWrap: 'wrap',
+                        gap: '6px',
+                        marginTop: '6px',
+                      }}
+                    >
+                      {intersecciones.map(([xi, yi], i) => {
+                        const id = `inter-${i}`
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() =>
+                              setPuntoSeleccionadoId((prev) =>
+                                prev === id ? null : id
+                              )
+                            }
+                            style={{
+                              padding: '3px 9px',
+                              fontSize: '13px',
+                              borderColor:
+                                puntoSeleccionadoId === id ? '#e879f9' : undefined,
+                            }}
+                          >
+                            <Formula
+                              tex={`\\left(${formatearExacto(xi).tex},\\, ${formatearExacto(yi).tex}\\right)`}
+                            />
+                          </button>
+                        )
+                      })}
+                    </span>
+                  ) : (
+                    'Ninguna en el dominio analizado'
+                  )}
+                </div>
+              )}
             </div>
           )}
 
-          {/* 2. Dominio e Imagen */}
+          {/* 2. Dominio, Imagen, Paridad y Periodicidad */}
           {activas.dominioImagen && dominioImagenDatos && (
             <div style={estiloTarjetaPanel('#06b6d4')}>
               <h3 style={{ marginTop: 0, color: '#06b6d4' }}>
-                Dominio e Imagen
+                Dominio, Imagen y Simetría
               </h3>
 
               <div style={{ fontSize: '14px', marginBottom: '10px' }}>
@@ -2676,7 +3948,7 @@ export default function Calculus1D() {
                 </div>
               </div>
 
-              <div style={{ fontSize: '14px', marginBottom: '8px' }}>
+              <div style={{ fontSize: '14px', marginBottom: '10px' }}>
                 <strong style={{ color: '#f59e0b' }}>
                   ● Imagen / Recorrido (proyección en eje <Formula tex="Y" />):
                 </strong>
@@ -2704,11 +3976,61 @@ export default function Calculus1D() {
                 </div>
               </div>
 
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(6, 182, 212, 0.35)',
+                  background: 'rgba(6, 182, 212, 0.06)',
+                  fontSize: '13.5px',
+                  marginBottom: '10px',
+                }}
+              >
+                <div>
+                  <strong>Paridad:</strong>{' '}
+                  {dominioImagenDatos.simetria.paridad === 'par' && (
+                    <span>
+                      <strong>Función Par</strong> (<Formula tex="f(-x) = f(x)" />, simétrica respecto al eje <Formula tex="Y" />)
+                    </span>
+                  )}
+                  {dominioImagenDatos.simetria.paridad === 'impar' && (
+                    <span>
+                      <strong>Función Impar</strong> (<Formula tex="f(-x) = -f(x)" />, simétrica respecto al origen)
+                    </span>
+                  )}
+                  {dominioImagenDatos.simetria.paridad === 'nula' && (
+                    <span>
+                      <strong>Par e Impar</strong> (<Formula tex="f(x) = 0" />)
+                    </span>
+                  )}
+                  {dominioImagenDatos.simetria.paridad === 'ninguna' && (
+                    <span>Sin paridad (<Formula tex="f(-x) \neq \pm f(x)" />)</span>
+                  )}
+                </div>
+
+                <div>
+                  <strong>Periodicidad:</strong>{' '}
+                  {dominioImagenDatos.simetria.periodo ? (
+                    <span>
+                      <strong>Periódica</strong> con período fundamental{' '}
+                      <Formula
+                        tex={`T = ${formatearExacto(dominioImagenDatos.simetria.periodo).tex}`}
+                      />
+                    </span>
+                  ) : (
+                    <span>No periódica</span>
+                  )}
+                </div>
+              </div>
+
               <p style={{ fontSize: '12.5px', opacity: 0.8, marginBottom: 0 }}>
                 En el plano, la barra <span style={{ color: '#06b6d4' }}>cian</span> sobre
                 el eje X muestra el dominio y la barra{' '}
                 <span style={{ color: '#f59e0b' }}>ámbar</span> sobre el eje Y muestra la
-                imagen (los círculos huecos indican extremos abiertos o exclusiones).
+                imagen.
               </p>
             </div>
           )}
@@ -2765,7 +4087,7 @@ export default function Calculus1D() {
             </div>
           )}
 
-          {/* 4. Asíntotas (con opción para mostrar/ocultar líneas punteadas en el gráfico) */}
+          {/* 4. Asíntotas */}
           {activas.asintotas && (
             <div style={estiloTarjetaPanel('#fb7185')}>
               <div
@@ -2806,7 +4128,7 @@ export default function Calculus1D() {
                       .join(',\\; ')}
                   />
                 ) : (
-                  'No se detectaron en el rango visible'
+                  'No tiene'
                 )}
               </div>
               <div style={{ fontSize: '14px', marginBottom: '6px' }}>
@@ -2839,27 +4161,37 @@ export default function Calculus1D() {
             </div>
           )}
 
-          {/* 5. Derivadas y Recta Tangente (y_tan = mx + b) */}
+          {/* 5. Derivadas, Recta Tangente y Recta Normal */}
           {activas.derivadas && (
             <div style={estiloTarjetaPanel('#38bdf8')}>
               <h3 style={{ marginTop: 0, color: '#38bdf8' }}>
-                Derivadas y recta tangente
+                Derivadas, tangente y normal
               </h3>
-              {analisisExpr.texD1 && (
+              {!modoTramos && analisisExpr.texD1 && (
                 <Formula block tex={`f'(x) = ${analisisExpr.texD1}`} />
               )}
-              {analisisExpr.texD2 && (
+              {!modoTramos && analisisExpr.texD2 && (
                 <Formula block tex={`f''(x) = ${analisisExpr.texD2}`} />
               )}
 
               <div
                 style={{
                   display: 'flex',
-                  gap: '16px',
+                  flexWrap: 'wrap',
+                  gap: '14px',
                   margin: '10px 0 12px',
-                  fontSize: '14px',
+                  fontSize: '13.5px',
                 }}
               >
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="checkbox"
+                    checked={verNormal}
+                    onChange={(e) => setVerNormal(e.target.checked)}
+                  />
+                  <span>Recta</span>
+                  <span style={{ color: '#06b6d4' }}>normal</span>
+                </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                   <input
                     type="checkbox"
@@ -2886,7 +4218,7 @@ export default function Calculus1D() {
 
               <SliderParametro
                 simboloTex="x_0"
-                descripcion="tangencia"
+                descripcion="punto de contacto"
                 value={x0}
                 min={ejes.x.min}
                 max={ejes.x.max}
@@ -2895,21 +4227,26 @@ export default function Calculus1D() {
                 color="#22c55e"
               />
 
-              {Number.isFinite(y0) && Number.isFinite(mTangente) && (
+              {Number.isFinite(y0ValRaw) && Number.isFinite(mTangenteRaw) ? (
                 <>
                   <Formula
                     block
-                    tex={`f'\\left(${x0Fmt.tex}\\right) = ${formatearExacto(mTangente).tex}`}
+                    tex={`f'\\left(${x0Fmt.tex}\\right) = ${formatearExacto(mTangenteRaw).tex}`}
                   />
-                  <Formula block tex={ecuacionTangenteTex} />
+                  <div style={{ color: '#22c55e' }}>
+                    <Formula block tex={ecuacionTangenteTex} />
+                  </div>
+                  <div style={{ color: '#06b6d4' }}>
+                    <Formula block tex={ecuacionNormalTex} />
+                  </div>
                   <div style={{ fontSize: '14px', marginTop: '6px' }}>
                     <strong>Pendiente en </strong>
                     <Formula tex={`x_0 = ${x0Fmt.tex}`} />:{' '}
-                    {Math.abs(mTangente) < 1e-4 ? (
+                    {Math.abs(mTangenteRaw) < 1e-4 ? (
                       <span>
-                        Punto estacionario (<Formula tex="f'(x_0) = 0" />)
+                        Punto estacionario (<Formula tex="f'(x_0) = 0" />, normal vertical)
                       </span>
-                    ) : mTangente > 0 ? (
+                    ) : mTangenteRaw > 0 ? (
                       <span>
                         Positiva (<Formula tex="f'(x_0) > 0" />)
                       </span>
@@ -2920,6 +4257,11 @@ export default function Calculus1D() {
                     )}
                   </div>
                 </>
+              ) : (
+                <p style={{ fontSize: '13.5px', opacity: 0.85, marginBottom: 0 }}>
+                  La función no es derivable o no está definida en{' '}
+                  <Formula tex={`x_0 = ${x0Fmt.tex}`} />.
+                </p>
               )}
             </div>
           )}
@@ -2939,8 +4281,8 @@ export default function Calculus1D() {
                     block
                     tex={formatearIntervalosTex(
                       monotoniaDatos.creciente,
-                      liveXMin,
-                      liveXMax
+                      analXMin,
+                      analXMax
                     )}
                   />
                 </div>
@@ -2955,8 +4297,8 @@ export default function Calculus1D() {
                     block
                     tex={formatearIntervalosTex(
                       monotoniaDatos.decreciente,
-                      liveXMin,
-                      liveXMax
+                      analXMin,
+                      analXMax
                     )}
                   />
                 </div>
@@ -2979,8 +4321,8 @@ export default function Calculus1D() {
                     block
                     tex={formatearIntervalosTex(
                       concavidadDatos.haciaArriba,
-                      liveXMin,
-                      liveXMax
+                      analXMin,
+                      analXMax
                     )}
                   />
                 </div>
@@ -2995,8 +4337,8 @@ export default function Calculus1D() {
                     block
                     tex={formatearIntervalosTex(
                       concavidadDatos.haciaAbajo,
-                      liveXMin,
-                      liveXMax
+                      analXMin,
+                      analXMax
                     )}
                   />
                 </div>
@@ -3014,7 +4356,7 @@ export default function Calculus1D() {
                       .join(',\\; ')}
                   />
                 ) : (
-                  'Ninguno en el rango visible'
+                  'No tiene'
                 )}
               </div>
             </div>
@@ -3038,7 +4380,7 @@ export default function Calculus1D() {
                       .join(',\\; ')}
                   />
                 ) : (
-                  'Ninguno en el rango visible'
+                  'No tiene'
                 )}
               </div>
               <div style={{ fontSize: '14px', marginBottom: '6px' }}>
@@ -3053,7 +4395,7 @@ export default function Calculus1D() {
                       .join(',\\; ')}
                   />
                 ) : (
-                  'Ninguno en el rango visible'
+                  'No tiene'
                 )}
               </div>
               <div style={{ fontSize: '14px', marginBottom: 0 }}>
@@ -3068,17 +4410,17 @@ export default function Calculus1D() {
                       .join(',\\; ')}
                   />
                 ) : (
-                  'Ninguno en el rango visible'
+                  'No tiene'
                 )}
               </div>
             </div>
           )}
 
-          {/* 9. Integrales y Sumas de Riemann */}
+          {/* 9. Integrales, Sumas de Riemann, Área entre curvas y Longitud de arco */}
           {activas.integrales && datosIntegral && (
             <div style={estiloTarjetaPanel('#10b981')}>
               <h3 style={{ marginTop: 0, color: '#10b981' }}>
-                Integral definida y Sumas de Riemann
+                Integral definida, áreas y longitud de arco
               </h3>
 
               <SliderParametro
@@ -3106,11 +4448,43 @@ export default function Calculus1D() {
                 descripcion="rectángulos"
                 value={riemannNAjustado}
                 min={1}
-                max={maxRiemannN}
+                max={MAX_RIEMANN_N}
                 step={1}
-                onChange={(v) => setRiemannN(Math.max(1, Math.round(v)))}
+                onChange={(v) =>
+                  setRiemannN(Math.max(1, Math.min(MAX_RIEMANN_N, Math.round(v))))
+                }
                 color="#38bdf8"
               />
+
+              {gActiva && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    marginBottom: '10px',
+                  }}
+                >
+                  {[
+                    { id: 'eje', label: 'Rectángulos respecto al eje X' },
+                    { id: 'entre', label: 'Rectángulos entre f(x) y g(x)' },
+                  ].map((op) => (
+                    <button
+                      key={op.id}
+                      type="button"
+                      onClick={() => setRiemannModo(op.id)}
+                      style={{
+                        borderColor: riemannModo === op.id ? '#fbbf24' : undefined,
+                        background:
+                          riemannModo === op.id ? 'rgba(251, 191, 36, 0.16)' : undefined,
+                        fontWeight: riemannModo === op.id ? 'bold' : undefined,
+                      }}
+                    >
+                      {op.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div
                 style={{
@@ -3143,13 +4517,17 @@ export default function Calculus1D() {
 
               <Formula
                 block
-                tex={`\\int_{${intAFmt.tex}}^{${intBFmt.tex}} f(x)\\,dx \\approx ${formatearExacto(datosIntegral.integralExacta).tex} \\qquad S_{${riemannNAjustado}} = ${formatearExacto(datosIntegral.sumaRiemann).tex}`}
+                tex={
+                  gActiva && riemannModo === 'entre'
+                    ? `\\int_{${intAFmt.tex}}^{${intBFmt.tex}} [f(x) - g(x)]\\,dx \\approx ${formatearExacto(datosIntegral.integralDiferencia).tex} \\qquad S_{${riemannNAjustado}} = ${formatearExacto(datosIntegral.sumaRiemann).tex}`
+                    : `\\int_{${intAFmt.tex}}^{${intBFmt.tex}} f(x)\\,dx \\approx ${formatearExacto(datosIntegral.integralExacta).tex} \\qquad S_{${riemannNAjustado}} = ${formatearExacto(datosIntegral.sumaRiemann).tex}`
+                }
               />
 
               <div
                 style={{
                   marginTop: '12px',
-                  padding: '14px 16px',
+                  padding: '12px 14px',
                   borderRadius: '12px',
                   border: '1px solid #10b981',
                   background: 'rgba(16, 185, 129, 0.12)',
@@ -3158,7 +4536,7 @@ export default function Calculus1D() {
               >
                 <div
                   style={{
-                    fontSize: '12px',
+                    fontSize: '11.5px',
                     textTransform: 'uppercase',
                     letterSpacing: '0.07em',
                     color: '#10b981',
@@ -3166,19 +4544,85 @@ export default function Calculus1D() {
                     marginBottom: '4px',
                   }}
                 >
-                  Área geométrica total
+                  Área geométrica total de f(x)
                 </div>
-                <div style={{ fontSize: '1.3em' }}>
+                <div style={{ fontSize: '1.2em' }}>
                   <Formula
                     block
                     tex={`A = \\int_{${intAFmt.tex}}^{${intBFmt.tex}} |f(x)|\\,dx \\approx ${formatearExacto(datosIntegral.areaTotal).tex}`}
                   />
                 </div>
               </div>
+
+              {gActiva && (
+                <div
+                  style={{
+                    marginTop: '10px',
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    border: '1px solid #fbbf24',
+                    background: 'rgba(251, 191, 36, 0.12)',
+                    textAlign: 'center',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.07em',
+                      color: '#fbbf24',
+                      fontWeight: 'bold',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    Área encerrada entre f(x) y g(x)
+                  </div>
+                  <div style={{ fontSize: '1.2em' }}>
+                    <Formula
+                      block
+                      tex={`A_{f,g} = \\int_{${intAFmt.tex}}^{${intBFmt.tex}} |f(x) - g(x)|\\,dx \\approx ${formatearExacto(datosIntegral.areaEntreCurvas).tex}`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div
+                style={{
+                  marginTop: '10px',
+                  padding: '10px 14px',
+                  borderRadius: '12px',
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  background: 'rgba(56, 189, 248, 0.08)',
+                  textAlign: 'center',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '11.5px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.07em',
+                    color: '#38bdf8',
+                    fontWeight: 'bold',
+                    marginBottom: '4px',
+                  }}
+                >
+                  Longitud de arco de f(x)
+                </div>
+                {Number.isFinite(datosIntegral.longitudArco) ? (
+                  <Formula
+                    block
+                    tex={`L = \\int_{${intAFmt.tex}}^{${intBFmt.tex}} \\sqrt{1 + [f'(x)]^2}\\,dx \\approx ${formatearExacto(datosIntegral.longitudArco).tex}`}
+                  />
+                ) : (
+                  <span style={{ fontSize: '13px', opacity: 0.85 }}>
+                    No definida en este intervalo (discontinuidad o pendiente vertical).
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
-          {/* 10. Polinomio de Taylor (admite grados altos hasta n = 20) */}
+          {/* 10. Polinomio de Taylor */}
           {activas.taylor && taylorDatos && (
             <div style={estiloTarjetaPanel('#ec4899')}>
               <h3 style={{ marginTop: 0, color: '#ec4899' }}>
